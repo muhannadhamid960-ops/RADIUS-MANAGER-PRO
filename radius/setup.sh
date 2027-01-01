@@ -65,6 +65,7 @@ ln -sfn ../mods-available/sql /etc/freeradius/3.0/mods-enabled/sql
 for SITE in /etc/freeradius/3.0/sites-enabled/default /etc/freeradius/3.0/sites-enabled/inner-tunnel; do
   if [[ -f "$SITE" ]]; then
     sed -i -E 's/^([[:space:]]*)#[[:space:]]*sql([[:space:]]*)$/\1sql\2/' "$SITE"
+    sed -i -E 's/^([[:space:]]*)-sql([[:space:]]*)$/\1sql\2/' "$SITE"
   fi
 done
 

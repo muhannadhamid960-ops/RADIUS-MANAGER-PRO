@@ -431,3 +431,49 @@ def test_radius_sync_failure_is_reported_after_local_state_change(monkeypatch):
         assert db.get(api.Subscriber,sid).active is False
     finally:
         db.close()
+
+
+def test_staff_login_is_throttled_after_five_failed_attempts(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    for _ in range(5):
+        response=client.post("/api/login",json={
+            "username":"missing-throttle-user","password":"Wrong-Password-123!"
+        })
+        assert response.status_code==401
+    blocked=client.post("/api/login",json={
+        "username":"missing-throttle-user","password":"Wrong-Password-123!"
+    })
+    assert blocked.status_code==429
+    assert blocked.headers.get("retry-after")=="900"
+    # A successful login clears the failed attempts for its own IP/username key.
+    good=client.post("/api/login",json={
+        "username":"admin","password":"Test-Admin-Password-123!"
+    })
+    assert good.status_code==200
+
+
+def test_subscriber_portal_login_is_throttled(monkeypatch):
+    import app.main as api
+    from app.security import _password_hash
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    db=api.SessionLocal()
+    try:
+        subscriber=api.Subscriber(username="portal-throttle-user",full_name="Portal Throttle",phone="",active=True)
+        db.add(subscriber)
+        db.flush()
+        db.add(api.PortalAccessCredential(subscriber_id=subscriber.id,password_hash=_password_hash.hash("Portal-Password-123!")))
+        db.commit()
+    finally:
+        db.close()
+    for _ in range(5):
+        response=client.post("/api/portal/login",json={
+            "username":"portal-throttle-user","password":"Wrong-Password-123!"
+        })
+        assert response.status_code==401
+    blocked=client.post("/api/portal/login",json={
+        "username":"portal-throttle-user","password":"Wrong-Password-123!"
+    })
+    assert blocked.status_code==429

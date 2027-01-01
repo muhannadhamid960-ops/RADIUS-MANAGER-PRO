@@ -114,6 +114,23 @@ class Payment(Base):
     reference:Mapped[str]=mapped_column(String(120),default="")
     paid_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class PortalAccessCredential(Base):
+    __tablename__="subscriber_portal_credentials"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscriber_id:Mapped[int]=mapped_column(ForeignKey("subscribers.id"),unique=True,index=True)
+    password_hash:Mapped[str]=mapped_column(String(512))
+    updated_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),onupdate=lambda:datetime.now(timezone.utc))
+
+class PortalRenewalRequest(Base):
+    __tablename__="portal_renewal_requests"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscriber_id:Mapped[int]=mapped_column(ForeignKey("subscribers.id"),index=True)
+    note:Mapped[str]=mapped_column(String(300),default="")
+    status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
+    requested_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
+    handled_by:Mapped[str]=mapped_column(String(64),default="")
+    handled_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+
 class Notification(Base):
     __tablename__="notifications"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
@@ -192,6 +209,16 @@ class SubscriptionOut(BaseModel):
     end_date:date
     status:str
 
+class PortalLoginIn(BaseModel):
+    username:str=Field(min_length=2,max_length=64)
+    password:str=Field(min_length=1,max_length=128)
+class PortalAccessIn(BaseModel):
+    password:str=Field(min_length=12,max_length=128)
+class PortalRenewalIn(BaseModel):
+    note:str=Field(default="",max_length=300)
+class PortalRenewalStatusIn(BaseModel):
+    status:str=Field(pattern="^(approved|rejected)$")
+
 class SubscriberIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     full_name:str=Field(min_length=2,max_length=160)
@@ -247,6 +274,82 @@ class LoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=1,max_length=256)
 
+@app.post("/api/portal/login")
+def portal_login(payload:PortalLoginIn,db:Session=Depends(db_session)):
+    subscriber=db.query(Subscriber).filter_by(username=payload.username,active=True).first()
+    access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
+    if access is None or not verify_password(payload.password,access.password_hash):
+        raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+    return {"access_token":issue_token(subscriber.username,"subscriber"),"token_type":"bearer","expires_in":28800}
+
+def _portal_subscriber(request:Request,db:Session)->Subscriber:
+    auth=request.headers.get("authorization","")
+    token=auth[7:] if auth.lower().startswith("bearer ") else ""
+    claims=decode_token(token)
+    if not claims or claims.get("role")!="subscriber": raise HTTPException(401,"يلزم تسجيل الدخول إلى بوابة المشتركين")
+    subscriber=db.query(Subscriber).filter_by(username=claims.get("sub"),active=True).first()
+    if subscriber is None or db.query(PortalAccessCredential.id).filter_by(subscriber_id=subscriber.id).first() is None:
+        raise HTTPException(401,"حساب البوابة غير متاح")
+    return subscriber
+
+@app.post("/api/subscribers/{subscriber_id}/portal-access")
+def set_portal_access(subscriber_id:int,payload:PortalAccessIn,request:Request,db:Session=Depends(db_session)):
+    subscriber=db.get(Subscriber,subscriber_id)
+    if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    record=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber_id).first()
+    if record is None:
+        record=PortalAccessCredential(subscriber_id=subscriber_id,password_hash=hash_password(payload.password)); db.add(record)
+    else: record.password_hash=hash_password(payload.password)
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    actor=claims.get("sub","admin")
+    db.add(AuditEvent(actor=actor,action="subscriber.portal_access_updated",target=str(subscriber_id),details="تم تعيين/تحديث كلمة مرور بوابة المشترك"))
+    db.commit()
+    return {"subscriber_id":subscriber_id,"username":subscriber.username,"portal_enabled":True}
+
+@app.get("/api/portal/account")
+def portal_account(request:Request,db:Session=Depends(db_session)):
+    subscriber=_portal_subscriber(request,db)
+    rows=db.query(Subscription,Plan).join(Plan,Subscription.plan_id==Plan.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Subscription.id.desc()).limit(20).all()
+    subscriptions=[{"id":s.id,"plan":p.name,"download_mbps":p.download_mbps,"upload_mbps":p.upload_mbps,"start_date":s.start_date,"end_date":s.end_date,"status":s.status} for s,p in rows]
+    invoices=db.query(Invoice,Subscription).join(Subscription,Invoice.subscription_id==Subscription.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Invoice.id.desc()).limit(100).all()
+    invoice_data=[]
+    for invoice,sub in invoices:
+        paid=Decimal(str(db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar() or 0))
+        invoice_data.append({"id":invoice.id,"number":invoice.invoice_number,"amount":invoice.amount,"paid":paid,"balance":max(Decimal("0.00"),invoice.amount-paid),"issue_date":invoice.issue_date,"due_date":invoice.due_date,"status":"paid" if paid>=invoice.amount else ("partial" if paid>0 else "unpaid")})
+    payments=db.query(Payment,Invoice).join(Invoice,Payment.invoice_id==Invoice.id).join(Subscription,Invoice.subscription_id==Subscription.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Payment.id.desc()).limit(100).all()
+    payment_data=[{"amount":p.amount,"method":p.method,"reference":p.reference,"paid_at":p.paid_at,"invoice_number":inv.invoice_number} for p,inv in payments]
+    latest=db.query(PortalRenewalRequest).filter_by(subscriber_id=subscriber.id).order_by(PortalRenewalRequest.id.desc()).first()
+    return {"subscriber":{"username":subscriber.username,"full_name":subscriber.full_name,"phone":subscriber.phone},"subscriptions":subscriptions,"invoices":invoice_data,"payments":payment_data,"renewal_request":({"id":latest.id,"status":latest.status,"note":latest.note,"requested_at":latest.requested_at} if latest else None)}
+
+@app.post("/api/portal/renewal-requests",status_code=201)
+def create_portal_renewal_request(payload:PortalRenewalIn,request:Request,db:Session=Depends(db_session)):
+    subscriber=_portal_subscriber(request,db)
+    if db.query(PortalRenewalRequest.id).filter_by(subscriber_id=subscriber.id,status="pending").first():
+        raise HTTPException(409,"لديك طلب تجديد قيد المراجعة بالفعل")
+    item=PortalRenewalRequest(subscriber_id=subscriber.id,note=payload.note)
+    db.add(item); db.add(AuditEvent(actor="portal:"+subscriber.username,action="subscription.renewal_requested",target=str(subscriber.id),details=payload.note or "طلب تجديد من بوابة المشترك"))
+    db.commit(); db.refresh(item)
+    return {"id":item.id,"status":item.status,"requested_at":item.requested_at}
+
+@app.get("/api/portal/renewal-requests")
+def list_portal_renewal_requests(request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","support"}: raise HTTPException(403,"طلبات التجديد متاحة للمدير والدعم الفني فقط")
+    rows=db.query(PortalRenewalRequest,Subscriber).join(Subscriber,PortalRenewalRequest.subscriber_id==Subscriber.id).order_by(PortalRenewalRequest.requested_at.desc()).limit(300).all()
+    return [{"id":x.id,"subscriber_id":s.id,"username":s.username,"full_name":s.full_name,"phone":s.phone,"note":x.note,"status":x.status,"requested_at":x.requested_at,"handled_by":x.handled_by} for x,s in rows]
+
+@app.patch("/api/portal/renewal-requests/{request_id}")
+def update_portal_renewal_request(request_id:int,payload:PortalRenewalStatusIn,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","support"}: raise HTTPException(403,"هذه العملية متاحة للمدير والدعم الفني فقط")
+    item=db.get(PortalRenewalRequest,request_id)
+    if item is None: raise HTTPException(404,"طلب التجديد غير موجود")
+    if item.status!="pending": raise HTTPException(409,"تمت معالجة هذا الطلب مسبقاً")
+    item.status=payload.status; item.handled_by=claims.get("sub",""); item.handled_at=datetime.now(timezone.utc)
+    db.add(AuditEvent(actor=item.handled_by,action="subscription.renewal_request_"+payload.status,target=str(item.id),details=f"subscriber_id={item.subscriber_id}"))
+    db.commit()
+    return {"id":item.id,"status":item.status,"handled_by":item.handled_by,"handled_at":item.handled_at}
+
 @app.post("/api/login")
 def login(payload:LoginIn):
     expected_user=os.getenv("ADMIN_USERNAME","admin")
@@ -267,14 +370,25 @@ def login(payload:LoginIn):
 @app.middleware("http")
 async def protect_api(request:Request,call_next):
     path=request.url.path
-    if path.startswith("/api/") and path not in {"/api/health","/api/login"}:
+    if path.startswith("/api/") and path not in {"/api/health","/api/login","/api/portal/login"}:
         auth=request.headers.get("authorization","")
         token=auth[7:] if auth.lower().startswith("bearer ") else ""
         claims=decode_token(token)
         if not claims:
             return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
         role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
-        if role!="admin":
+        if role=="subscriber":
+            if not path.startswith("/api/portal/"):
+                return JSONResponse(status_code=403,content={"detail":"بوابة المشتركين لا تسمح بالوصول إلى هذا المورد"})
+            db=SessionLocal()
+            try:
+                subscriber=db.query(Subscriber).filter_by(username=claims.get("sub"),active=True).first()
+                access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
+                if subscriber is None or access is None:
+                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف حساب البوابة؛ راجع مزود الخدمة"})
+            finally:
+                db.close()
+        elif role!="admin":
             # Re-check the account on every request so disabled users and changed roles
             # lose access immediately instead of retaining an 8-hour stale JWT.
             db=SessionLocal()
@@ -292,7 +406,7 @@ async def protect_api(request:Request,call_next):
                 allowed={
                     "network":("/api/routers","/api/nas","/api/radius","/api/notifications"),
                     "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox","/api/notifications"),
-                    "support":("/api/subscribers","/api/subscriptions","/api/notifications"),
+                    "support":("/api/subscribers","/api/subscriptions","/api/notifications","/api/portal/renewal-requests"),
                     "viewer":("/api/notifications",),
                 }.get(role,())
                 if not any(path==prefix or path.startswith(prefix+"/") for prefix in allowed):

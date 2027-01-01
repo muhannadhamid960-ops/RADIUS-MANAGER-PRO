@@ -60,6 +60,7 @@ sed -i -E \
   -e 's/^[[:space:]]*#[[:space:]]*read_clients[[:space:]]*=.*/\tread_clients = yes/' \
   -e "s|^[[:space:]]*radius_db[[:space:]]*=.*|\tradius_db = \"$RADIUS_DB_NAME\"|" "$MODULE"
 sed -i -E 's/^[[:space:]]*driver[[:space:]]*=.*/\tdriver = "rlm_sql_mysql"/' "$MODULE"
+sed -i '/^[[:space:]]*tls[[:space:]]*{/,/^[[:space:]]*}/d' "$MODULE"
 
 ln -sfn ../mods-available/sql /etc/freeradius/3.0/mods-enabled/sql
 for SITE in /etc/freeradius/3.0/sites-enabled/default /etc/freeradius/3.0/sites-enabled/inner-tunnel; do

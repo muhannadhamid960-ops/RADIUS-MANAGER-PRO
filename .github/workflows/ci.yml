@@ -24,8 +24,10 @@ jobs:
       - name: Validate FreeRADIUS SQL setup on Ubuntu
         run: |
           sudo apt-get update
-          sudo apt-get install -y mariadb-server freeradius freeradius-mysql
+          sudo apt-get install -y mariadb-server freeradius freeradius-mysql freeradius-utils
           sudo service mariadb start
           printf 'RADIUS_DB_NAME=radius\nRADIUS_DB_USER=radius_svc\nRADIUS_DB_PASSWORD=ci-secret-radius-1234567890\n' > /tmp/radius-manager-pro.env
           sudo bash radius/setup.sh /tmp/radius-manager-pro.env
           sudo grep -Eq '^[[:space:]]*read_clients = yes' /etc/freeradius/3.0/mods-available/sql
+          sudo mysql radius -e "INSERT INTO radcheck (username,attribute,op,value) VALUES ('ci-radius-user','Cleartext-Password',':=','ci-radius-pass')"
+          radtest ci-radius-user ci-radius-pass 127.0.0.1 0 testing123

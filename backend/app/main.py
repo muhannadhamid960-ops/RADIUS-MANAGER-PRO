@@ -2,6 +2,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 from typing import Generator
 import os
+import hashlib
 import ipaddress
 import asyncio
 import shutil
@@ -26,6 +27,12 @@ RADIUS_DATABASE_URL=os.getenv("RADIUS_DATABASE_URL","")
 radius_engine=create_engine(RADIUS_DATABASE_URL,pool_pre_ping=True) if RADIUS_DATABASE_URL else None
 
 class Base(DeclarativeBase): pass
+
+class LoginAttempt(Base):
+    __tablename__="login_attempts"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    attempt_key:Mapped[str]=mapped_column(String(64),index=True)
+    attempted_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
 
 class StaffUser(Base):
     __tablename__="staff_users"
@@ -176,6 +183,10 @@ class CashClosing(Base):
     created_by:Mapped[str]=mapped_column(String(64))
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class CashboxMutex(Base):
+    __tablename__="cashbox_mutex"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+
 class ExpenseIn(BaseModel):
     category:str=Field(min_length=2,max_length=80)
     description:str=Field(default="",max_length=240)
@@ -274,22 +285,55 @@ class LoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=1,max_length=256)
 
+LOGIN_WINDOW=timedelta(minutes=15)
+LOGIN_MAX_FAILURES=5
+
+def _login_attempt_key(request:Request,username:str)->str:
+    # Use the direct TCP peer address; do not trust spoofable X-Forwarded-For headers.
+    peer=request.client.host if request.client else "unknown"
+    value=f"{peer}|{username.strip().casefold()}"
+    return hashlib.sha256(value.encode()).hexdigest()
+
+def _check_login_throttle(db:Session,request:Request,username:str)->str:
+    key=_login_attempt_key(request,username)
+    cutoff=datetime.now(timezone.utc)-LOGIN_WINDOW
+    failures=db.query(LoginAttempt).filter(
+        LoginAttempt.attempt_key==key,
+        LoginAttempt.attempted_at>=cutoff,
+    ).count()
+    if failures>=LOGIN_MAX_FAILURES:
+        raise HTTPException(429,"تم تجاوز عدد محاولات الدخول؛ حاول بعد 15 دقيقة",headers={"Retry-After":"900"})
+    return key
+
+def _record_login_failure(db:Session,key:str):
+    db.add(LoginAttempt(attempt_key=key,attempted_at=datetime.now(timezone.utc)))
+    db.commit()
+
+def _clear_login_failures(db:Session,key:str):
+    db.query(LoginAttempt).filter_by(attempt_key=key).delete(synchronize_session=False)
+    # Opportunistically prune old rows to keep the table bounded.
+    db.query(LoginAttempt).filter(LoginAttempt.attempted_at<datetime.now(timezone.utc)-timedelta(days=2)).delete(synchronize_session=False)
+    db.commit()
+
 @app.post("/api/login")
-def login(payload:LoginIn):
-    expected_user=os.getenv("ADMIN_USERNAME","admin")
-    password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
-    if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
-        role="admin"
-    else:
-        db=SessionLocal()
-        try:
+def login(payload:LoginIn,request:Request):
+    db=SessionLocal()
+    try:
+        key=_check_login_throttle(db,request,payload.username)
+        expected_user=os.getenv("ADMIN_USERNAME","admin")
+        password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
+        if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
+            role="admin"
+        else:
             staff=db.query(StaffUser).filter_by(username=payload.username,active=True).first()
             if staff is None or not verify_password(payload.password,staff.password_hash):
+                _record_login_failure(db,key)
                 raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
             role=staff.role
-        finally:
-            db.close()
-    return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
+        _clear_login_failures(db,key)
+        return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
+    finally:
+        db.close()
 
 @app.middleware("http")
 async def protect_api(request:Request,call_next):
@@ -343,11 +387,14 @@ def db_session()->Generator[Session,None,None]:
     finally: db.close()
 
 @app.post("/api/portal/login")
-def portal_login(payload:PortalLoginIn,db:Session=Depends(db_session)):
+def portal_login(payload:PortalLoginIn,request:Request,db:Session=Depends(db_session)):
+    key=_check_login_throttle(db,request,payload.username)
     subscriber=db.query(Subscriber).filter_by(username=payload.username,active=True).first()
     access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
     if access is None or not verify_password(payload.password,access.password_hash):
+        _record_login_failure(db,key)
         raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+    _clear_login_failures(db,key)
     return {"access_token":issue_token(subscriber.username,"subscriber"),"token_type":"bearer","expires_in":28800}
 
 def _portal_subscriber(request:Request,db:Session)->Subscriber:
@@ -615,14 +662,21 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
 
 def _resync_saved_radius_credential(db:Session,subscriber:Subscriber):
     record=db.query(SubscriberCredential).filter_by(subscriber_id=subscriber.id).first()
-    if record is None or radius_engine is None: return None
+    if record is None:
+        return None
+    if radius_engine is None:
+        raise HTTPException(503,"تم حفظ بيانات النظام، لكن اتصال FreeRADIUS غير مهيأ؛ لم تتم مزامنة بيانات المشترك")
     try:
         key=os.getenv("RADIUS_FERNET_KEY","")
+        if not key:
+            raise HTTPException(503,"تم حفظ بيانات النظام، لكن مفتاح تشفير RADIUS غير مهيأ")
         password=Fernet(key.encode()).decrypt(record.encrypted_password.encode()).decode()
         _sync_radius_credential(db,subscriber,password)
         return True
-    except Exception:
-        return False
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502,"تم حفظ التغيير في النظام، لكن فشلت مزامنته مع FreeRADIUS؛ أعد المزامنة قبل اعتبار العملية مكتملة") from exc
 
 @app.post("/api/subscribers/{subscriber_id}/credentials")
 def set_radius_credentials(subscriber_id:int,payload:RadiusCredentialIn,db:Session=Depends(db_session)):
@@ -863,10 +917,17 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
 
 @app.post("/api/subscriptions/{subscription_id}/renew",response_model=SubscriptionOut,status_code=201)
 def renew_subscription(subscription_id:int,request:Request,db:Session=Depends(db_session)):
-    current=db.get(Subscription,subscription_id)
+    current=db.query(Subscription).filter_by(id=subscription_id).with_for_update().first()
     if current is None: raise HTTPException(404,"الاشتراك غير موجود")
-    subscriber=db.get(Subscriber,current.subscriber_id)
+    subscriber=db.query(Subscriber).filter_by(id=current.subscriber_id).with_for_update().first()
     if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    newer_active=db.query(Subscription.id).filter(
+        Subscription.subscriber_id==subscriber.id,
+        Subscription.id>current.id,
+        Subscription.status=="active",
+    ).first()
+    if newer_active:
+        raise HTTPException(409,"تم إنشاء تجديد أحدث لهذا المشترك بالفعل؛ افتح الاشتراك الأحدث لتجديده")
     if not subscriber.active: raise HTTPException(409,"لا يمكن تجديد اشتراك لمشترك موقوف")
     plan=db.get(Plan,current.plan_id)
     if plan is None or not plan.active: raise HTTPException(409,"الباقة غير موجودة أو موقوفة")
@@ -967,6 +1028,8 @@ def list_expenses(db:Session=Depends(db_session)):
 @app.post("/api/expenses",status_code=201)
 def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_session)):
     actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    if payload.method=="cash":
+        _lock_cashbox(db)
     if payload.method=="cash" and db.query(CashClosing).filter_by(closing_date=payload.expense_date).first():
         raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم؛ لا يمكن إضافة مصروف نقدي بأثر رجعي")
     item=Expense(**payload.model_dump(),created_by=actor)
@@ -979,8 +1042,10 @@ def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_sessi
 
 @app.post("/api/invoices/{invoice_id}/payments",status_code=201)
 def record_payment(invoice_id:int,payload:PaymentIn,request:Request,db:Session=Depends(db_session)):
-    invoice=db.get(Invoice,invoice_id)
+    invoice=db.query(Invoice).filter_by(id=invoice_id).with_for_update().first()
     if not invoice: raise HTTPException(404,"الفاتورة غير موجودة")
+    if payload.method=="cash":
+        _lock_cashbox(db)
     rows=db.query(Payment.amount).filter_by(invoice_id=invoice_id).all()
     total_paid=sum((row[0] for row in rows),Decimal("0.00"))
     if payload.amount > invoice.amount-total_paid: raise HTTPException(409,"قيمة الدفعة تتجاوز المبلغ المتبقي")
@@ -1010,6 +1075,17 @@ def get_receipt(receipt_id:int,db:Session=Depends(db_session)):
     receipt,payment,invoice,subscription,subscriber=row
     return {"id":receipt.id,"receipt_number":receipt.receipt_number,"payment_id":payment.id,"invoice_number":invoice.invoice_number,"subscriber_name":subscriber.full_name,"username":subscriber.username,"phone":subscriber.phone,"amount":payment.amount,"currency":invoice.currency,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at,"issued_by":receipt.issued_by}
 
+def _lock_cashbox(db:Session):
+    # The single mutex row serializes cash payments, cash expenses, and daily close
+    # on MariaDB/InnoDB. The migration creates this row before application traffic.
+    mutex=db.query(CashboxMutex).filter_by(id=1).with_for_update().first()
+    if mutex is None:
+        mutex=CashboxMutex(id=1)
+        db.add(mutex)
+        db.flush()
+    return mutex
+
+
 def _cashbox_totals(db:Session,closing_date:date):
     start=datetime.combine(closing_date,datetime.min.time(),tzinfo=timezone.utc)
     end=start+timedelta(days=1)
@@ -1026,6 +1102,7 @@ def preview_cashbox(closing_date:date|None=None,db:Session=Depends(db_session)):
 
 @app.post("/api/cashbox/close",status_code=201)
 def close_cashbox(payload:CashClosingIn,request:Request,db:Session=Depends(db_session)):
+    _lock_cashbox(db)
     if payload.closing_date>date.today(): raise HTTPException(422,"لا يمكن إغلاق صندوق تاريخ مستقبلي")
     if db.query(CashClosing).filter_by(closing_date=payload.closing_date).first(): raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم مسبقاً")
     totals=_cashbox_totals(db,payload.closing_date)

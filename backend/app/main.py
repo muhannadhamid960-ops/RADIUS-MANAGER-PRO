@@ -200,9 +200,9 @@ async def check_system_update():
 
 @app.post("/api/system/update/apply")
 def apply_system_update():
-    request_file="/run/radius-manager-pro-update.request"
+    request_file="/run/radius-manager-pro-update/request"
     try:
-        fd=os.open(request_file,os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW)
+        fd=os.open(request_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660)
         try:
             os.write(fd,b"requested\\n")
         finally:

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-APP_DIR="/opt/radius-manager-pro"
-LOG_FILE="/var/log/radius-manager-pro-update.log"
+APP_DIR="${RMP_APP_DIR:-/opt/radius-manager-pro}"
+ENV_FILE="${RMP_ENV_FILE:-/etc/radius-manager-pro.env}"
+LOG_FILE="${RMP_UPDATE_LOG_FILE:-/var/log/radius-manager-pro-update.log}"
 exec >>"$LOG_FILE" 2>&1
 rm -f /run/radius-manager-pro-update/request
 echo "===== RMP update started: $(date -Is) ====="
@@ -11,6 +12,31 @@ if [[ "${EUID}" -ne 0 ]]; then
   echo "Must run as root" >&2
   exit 1
 fi
+
+# Load the same production database configuration used by the API service.
+# Refuse to continue rather than letting Alembic fall back to SQLite in alembic.ini.
+if [[ ! -f "$ENV_FILE" || ! -r "$ENV_FILE" ]]; then
+  echo "Production environment file missing or unreadable: $ENV_FILE" >&2
+  exit 1
+fi
+if [[ "$(stat -c '%u' "$ENV_FILE")" != "0" ]]; then
+  echo "Production environment file must be owned by root: $ENV_FILE" >&2
+  exit 1
+fi
+ENV_MODE="$(stat -c '%a' "$ENV_FILE")"
+if (( (8#$ENV_MODE & 077) != 0 )); then
+  echo "Production environment file permissions are too broad; run chmod 600 $ENV_FILE" >&2
+  exit 1
+fi
+set -a
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+set +a
+if [[ -z "${DATABASE_URL:-}" ]]; then
+  echo "DATABASE_URL is missing from $ENV_FILE; refusing to run database migrations." >&2
+  exit 1
+fi
+
 if [[ ! -d "$APP_DIR/.git" ]]; then
   echo "Git metadata missing from $APP_DIR; automatic updates are unavailable." >&2
   exit 1

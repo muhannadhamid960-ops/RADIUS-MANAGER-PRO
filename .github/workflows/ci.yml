@@ -28,6 +28,9 @@ jobs:
           bash -n ops/reset-admin-password.sh
           bash -n ops/update.sh
           bash -n ops/install-updater.sh
+          bash -n ops/tests/test-update-env.sh
+      - name: Test updater production environment guard
+        run: sudo bash ops/tests/test-update-env.sh
       - name: Run installation preflight
         run: sudo bash ops/preflight.sh
       - name: Validate dashboard and subscriber portal JavaScript

@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
-from .security import verify_password, issue_token, decode_token
+from .security import verify_password, issue_token, decode_token, hash_password
 from cryptography.fernet import Fernet, InvalidToken
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
@@ -25,6 +25,25 @@ RADIUS_DATABASE_URL=os.getenv("RADIUS_DATABASE_URL","")
 radius_engine=create_engine(RADIUS_DATABASE_URL,pool_pre_ping=True) if RADIUS_DATABASE_URL else None
 
 class Base(DeclarativeBase): pass
+
+class StaffUser(Base):
+    __tablename__="staff_users"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    username:Mapped[str]=mapped_column(String(64),unique=True,index=True)
+    full_name:Mapped[str]=mapped_column(String(160))
+    password_hash:Mapped[str]=mapped_column(String(512))
+    role:Mapped[str]=mapped_column(String(24),default="viewer")
+    active:Mapped[bool]=mapped_column(Boolean,default=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class AuditEvent(Base):
+    __tablename__="audit_events"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    actor:Mapped[str]=mapped_column(String(64),index=True)
+    action:Mapped[str]=mapped_column(String(80),index=True)
+    target:Mapped[str]=mapped_column(String(160),default="")
+    details:Mapped[str]=mapped_column(String(500),default="")
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
 
 class Subscriber(Base):
     __tablename__="subscribers"
@@ -151,6 +170,20 @@ class NASIn(BaseModel):
 class RadiusCredentialIn(BaseModel):
     password:str=Field(min_length=8,max_length=128)
 
+class StaffIn(BaseModel):
+    username:str=Field(min_length=3,max_length=64,pattern="^[A-Za-z0-9_.-]+$")
+    full_name:str=Field(min_length=2,max_length=160)
+    password:str=Field(min_length=12,max_length=128)
+    role:str=Field(pattern="^(network|finance|support|viewer)$")
+
+class StaffOut(BaseModel):
+    id:int
+    username:str
+    full_name:str
+    role:str
+    active:bool
+    created_at:datetime
+
 class LoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=1,max_length=256)
@@ -159,9 +192,18 @@ class LoginIn(BaseModel):
 def login(payload:LoginIn):
     expected_user=os.getenv("ADMIN_USERNAME","admin")
     password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
-    if payload.username != expected_user or not password_hash or not verify_password(payload.password,password_hash):
-        raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
-    return {"access_token":issue_token(payload.username),"token_type":"bearer","expires_in":28800}
+    if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
+        role="admin"
+    else:
+        db=SessionLocal()
+        try:
+            staff=db.query(StaffUser).filter_by(username=payload.username,active=True).first()
+            if staff is None or not verify_password(payload.password,staff.password_hash):
+                raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+            role=staff.role
+        finally:
+            db.close()
+    return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
 
 @app.middleware("http")
 async def protect_api(request:Request,call_next):
@@ -169,15 +211,62 @@ async def protect_api(request:Request,call_next):
     if path.startswith("/api/") and path not in {"/api/health","/api/login"}:
         auth=request.headers.get("authorization","")
         token=auth[7:] if auth.lower().startswith("bearer ") else ""
-        username=decode_token(token)
-        if not username or username != os.getenv("ADMIN_USERNAME","admin"):
+        claims=decode_token(token)
+        if not claims:
             return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
+        role=claims.get("role","viewer")
+        if role!="admin":
+            if path.startswith("/api/staff") or path.startswith("/api/audit"):
+                return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
+            if request.method not in {"GET","HEAD","OPTIONS"}:
+                allowed={
+                    "network":("/api/routers","/api/nas","/api/radius"),
+                    "finance":("/api/invoices","/api/subscriptions"),
+                    "support":("/api/subscribers","/api/subscriptions"),
+                    "viewer":(),
+                }.get(role,())
+                if not any(path==prefix or path.startswith(prefix+"/") for prefix in allowed):
+                    return JSONResponse(status_code=403,content={"detail":"لا تملك صلاحية تنفيذ هذه العملية"})
     return await call_next(request)
 
 def db_session()->Generator[Session,None,None]:
     db=SessionLocal()
     try: yield db
     finally: db.close()
+
+@app.get("/api/staff",response_model=list[StaffOut])
+def list_staff(db:Session=Depends(db_session)):
+    return db.query(StaffUser).order_by(StaffUser.id.desc()).limit(200).all()
+
+@app.post("/api/staff",response_model=StaffOut,status_code=201)
+def create_staff(payload:StaffIn,request:Request,db:Session=Depends(db_session)):
+    if payload.username==os.getenv("ADMIN_USERNAME","admin") or db.query(StaffUser).filter_by(username=payload.username).first():
+        raise HTTPException(409,"اسم المستخدم مستخدم مسبقاً")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    item=StaffUser(username=payload.username,full_name=payload.full_name,password_hash=hash_password(payload.password),role=payload.role,active=True)
+    db.add(item)
+    db.flush()
+    db.add(AuditEvent(actor=actor,action="staff.created",target=payload.username,details=f"role={payload.role}"))
+    db.commit()
+    db.refresh(item)
+    return item
+
+@app.patch("/api/staff/{staff_id}/toggle",response_model=StaffOut)
+def toggle_staff(staff_id:int,request:Request,db:Session=Depends(db_session)):
+    item=db.get(StaffUser,staff_id)
+    if item is None: raise HTTPException(404,"الموظف غير موجود")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    if item.username==actor: raise HTTPException(409,"لا يمكنك إيقاف حسابك الحالي")
+    item.active=not item.active
+    db.add(AuditEvent(actor=actor,action="staff.activated" if item.active else "staff.disabled",target=item.username))
+    db.commit()
+    db.refresh(item)
+    return item
+
+@app.get("/api/audit")
+def list_audit(db:Session=Depends(db_session)):
+    rows=db.query(AuditEvent).order_by(AuditEvent.id.desc()).limit(300).all()
+    return [{"id":x.id,"actor":x.actor,"action":x.action,"target":x.target,"details":x.details,"created_at":x.created_at} for x in rows]
 
 @app.get("/api/system/update/check")
 async def check_system_update():

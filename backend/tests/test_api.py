@@ -148,6 +148,8 @@ def test_staff_roles_and_audit(monkeypatch):
         "username":"blocked-user","full_name":"Blocked User","phone":""
     }).status_code==403
     assert client.get("/api/staff",headers=staff_headers).status_code==403
+    assert client.get("/api/reports/financial",headers=staff_headers).status_code==200
+    assert client.get("/api/invoices",headers=staff_headers).status_code==200
     audit=client.get("/api/audit",headers=admin_headers)
     assert audit.status_code==200
     assert any(row["action"]=="staff.created" and row["target"]=="finance01" for row in audit.json())

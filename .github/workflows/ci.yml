@@ -30,10 +30,19 @@ jobs:
           bash -n ops/install-updater.sh
       - name: Run installation preflight
         run: sudo bash ops/preflight.sh
-      - name: Validate dashboard JavaScript
+      - name: Validate dashboard and subscriber portal JavaScript
         run: |
-          python -c "import re; s=open('web/index.html').read(); open('/tmp/rmp-ui.js','w').write(re.findall(r'<script>(.*?)</script>', s, re.S)[0])"
+          python - <<'PY'
+          import re
+          for source, target in (("web/index.html", "/tmp/rmp-ui.js"), ("web/portal.html", "/tmp/rmp-portal.js")):
+              html = open(source, encoding="utf-8").read()
+              scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+              if not scripts:
+                  raise SystemExit(f"No inline JavaScript found in {source}")
+              open(target, "w", encoding="utf-8").write("\\n".join(scripts))
+          PY
           node --check /tmp/rmp-ui.js
+          node --check /tmp/rmp-portal.js
       - name: Run API tests
         run: PYTHONPATH=backend DATABASE_URL=sqlite:///./ci-test.db pytest -q
       - name: Validate FreeRADIUS SQL setup on Ubuntu

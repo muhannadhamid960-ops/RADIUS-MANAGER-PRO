@@ -195,6 +195,8 @@ def test_financial_report_totals(monkeypatch):
     assert renewed.json()["start_date"]=="2027-02-01"
     assert renewed.json()["end_date"]=="2027-03-02"
     assert renewed.json()["id"]!=original.json()["id"]
+    duplicate_renewal=client.post(f"/api/subscriptions/{original.json()['id']}/renew",headers=headers)
+    assert duplicate_renewal.status_code==409
     invoices=client.get("/api/invoices",headers=headers).json()
     assert any(x["subscription_id"]==renewed.json()["id"] for x in invoices)
     audit=client.get("/api/audit",headers=headers).json()
@@ -399,3 +401,33 @@ def test_portal_radius_usage_is_scoped_to_authenticated_subscriber(monkeypatch):
     assert usage["active_sessions"][0]["download_bytes"]==3000
     assert usage["active_sessions"][0]["upload_bytes"]==1500
     assert client.get("/api/radius/sessions",headers=portal_headers).status_code==403
+
+
+def test_radius_sync_failure_is_reported_after_local_state_change(monkeypatch):
+    import app.main as api
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    created=client.post("/api/subscribers",headers=headers,json={
+        "username":"radius-failure-ci","full_name":"RADIUS Failure Test","phone":"07700000003"
+    })
+    assert created.status_code==201
+    sid=created.json()["id"]
+    db=api.SessionLocal()
+    try:
+        db.add(api.SubscriberCredential(subscriber_id=sid,encrypted_password="invalid-fernet-payload"))
+        db.commit()
+    finally:
+        db.close()
+    monkeypatch.setattr(api,"radius_engine",None)
+    response=client.patch(f"/api/subscribers/{sid}/toggle",headers=headers)
+    assert response.status_code==503
+    assert "FreeRADIUS" in response.json()["detail"]
+    db=api.SessionLocal()
+    try:
+        assert db.get(api.Subscriber,sid).active is False
+    finally:
+        db.close()

@@ -7,7 +7,7 @@ client = TestClient(app)
 
 
 def test_login_required_and_subscription_billing_flow(monkeypatch):
-    from security import _password_hash
+    from app.security import _password_hash
     monkeypatch.setenv("ADMIN_USERNAME", "admin")
     monkeypatch.setenv("ADMIN_PASSWORD_HASH", _password_hash.hash("Test-Admin-Password-123!"))
     monkeypatch.setenv("JWT_SECRET", "ci-secret-key-with-at-least-32-characters-long")

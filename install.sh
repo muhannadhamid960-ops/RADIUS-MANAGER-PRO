@@ -55,8 +55,17 @@ else
   DB_PASS="$("$APP_DIR/.venv/bin/python" -c 'import os; from urllib.parse import urlparse; print(urlparse(os.environ["DATABASE_URL"]).password or "")')"
   if [[ -z "${DB_PASS}" ]]; then echo "DATABASE_URL غير صالح داخل $ENV_FILE" >&2; exit 1; fi
   if [[ -z "${ADMIN_PASSWORD_HASH:-}" || -z "${JWT_SECRET:-}" ]]; then
-    echo "إعدادات المدير أو JWT مفقودة. لا يمكن إعادة تعيينها تلقائياً بأمان." >&2
-    exit 1
+    ADMIN_PASS="$(openssl rand -hex 12)"
+    JWT_SECRET="${JWT_SECRET:-$(openssl rand -hex 32)}"
+    ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
+    ADMIN_HASH="$("$APP_DIR/.venv/bin/python" -c 'import sys; from pwdlib import PasswordHash; print(PasswordHash.recommended().hash(sys.argv[1]))' "$ADMIN_PASS")"
+    {
+      echo "ADMIN_USERNAME=$ADMIN_USERNAME"
+      echo "ADMIN_PASSWORD_HASH=$ADMIN_HASH"
+      echo "JWT_SECRET=$JWT_SECRET"
+    } >> "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+    FIRST_INSTALL=1
   fi
 fi
 

@@ -6,6 +6,8 @@
 
 بعد سحب إصدار يحتوي على ميزة التحديث، نفّذ مرة واحدة:
 ```bash
+sudo git -C /opt/radius-manager-pro fetch origin main
+sudo git -C /opt/radius-manager-pro reset --hard origin/main
 sudo bash /opt/radius-manager-pro/ops/install-updater.sh
 sudo systemctl restart radius-manager-pro nginx
 ```

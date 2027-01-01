@@ -30,6 +30,7 @@ fi
 python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install --upgrade pip
 "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
+"$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 
 FIRST_INSTALL=0
 if [[ ! -f "$ENV_FILE" ]]; then

@@ -134,7 +134,6 @@ class PlanOut(PlanIn):
     id:int
     active:bool
 
-Base.metadata.create_all(bind=engine)
 app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
 
 class RouterIn(BaseModel):

@@ -162,6 +162,21 @@ systemctl enable --now radius-manager-pro-backup.timer
 systemctl enable --now radius-manager-pro
 systemctl restart radius-manager-pro nginx
 
+set -a
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+set +a
+if [[ -n "${RMP_DOMAIN:-}" && -n "${RMP_EMAIL:-}" ]]; then
+  apt-get install -y certbot python3-certbot-nginx
+  sed -i "s/server_name _;/server_name $RMP_DOMAIN;/" /etc/nginx/sites-available/radius-manager-pro
+  nginx -t
+  systemctl reload nginx
+  certbot --nginx --non-interactive --agree-tos --redirect -m "$RMP_EMAIL" -d "$RMP_DOMAIN"
+  systemctl reload nginx
+else
+  echo "تحذير: لم يتم إعداد HTTPS. أضف RMP_DOMAIN وRMP_EMAIL إلى $ENV_FILE ثم أعد تشغيل المثبت بعد توجيه DNS إلى الخادم."
+fi
+
 echo "تم تثبيت أو تحديث RADIUS MANAGER PRO."
 if [[ "$FIRST_INSTALL" -eq 1 ]]; then
   echo "بيانات دخول المدير الأولية:"

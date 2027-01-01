@@ -14,6 +14,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token, hash_password
 from cryptography.fernet import Fernet, InvalidToken
@@ -113,6 +114,81 @@ class Payment(Base):
     reference:Mapped[str]=mapped_column(String(120),default="")
     paid_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class PortalAccessCredential(Base):
+    __tablename__="subscriber_portal_credentials"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscriber_id:Mapped[int]=mapped_column(ForeignKey("subscribers.id"),unique=True,index=True)
+    password_hash:Mapped[str]=mapped_column(String(512))
+    updated_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),onupdate=lambda:datetime.now(timezone.utc))
+
+class PortalRenewalRequest(Base):
+    __tablename__="portal_renewal_requests"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscriber_id:Mapped[int]=mapped_column(ForeignKey("subscribers.id"),index=True)
+    note:Mapped[str]=mapped_column(String(300),default="")
+    status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
+    requested_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
+    handled_by:Mapped[str]=mapped_column(String(64),default="")
+    handled_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+
+class Notification(Base):
+    __tablename__="notifications"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    recipient_role:Mapped[str]=mapped_column(String(20),index=True)
+    notification_type:Mapped[str]=mapped_column(String(40),index=True)
+    title:Mapped[str]=mapped_column(String(160))
+    message:Mapped[str]=mapped_column(String(500))
+    target:Mapped[str]=mapped_column(String(160),default="")
+    dedupe_key:Mapped[str]=mapped_column(String(180),unique=True,index=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
+    read_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+
+class Expense(Base):
+    __tablename__="expenses"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    category:Mapped[str]=mapped_column(String(80),index=True)
+    description:Mapped[str]=mapped_column(String(240),default="")
+    amount:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    method:Mapped[str]=mapped_column(String(30),default="cash")
+    reference:Mapped[str]=mapped_column(String(120),default="")
+    expense_date:Mapped[date]=mapped_column(Date,index=True)
+    created_by:Mapped[str]=mapped_column(String(64))
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class PaymentReceipt(Base):
+    __tablename__="payment_receipts"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    payment_id:Mapped[int]=mapped_column(ForeignKey("payments.id"),unique=True,index=True)
+    receipt_number:Mapped[str]=mapped_column(String(40),unique=True,index=True)
+    issued_by:Mapped[str]=mapped_column(String(64))
+    issued_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class CashClosing(Base):
+    __tablename__="cash_closings"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    closing_date:Mapped[date]=mapped_column(Date,unique=True,index=True)
+    cash_received:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    cash_expenses:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    expected_cash:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    counted_cash:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    difference:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    note:Mapped[str]=mapped_column(String(300),default="")
+    created_by:Mapped[str]=mapped_column(String(64))
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class ExpenseIn(BaseModel):
+    category:str=Field(min_length=2,max_length=80)
+    description:str=Field(default="",max_length=240)
+    amount:Decimal=Field(gt=0,le=999999999)
+    method:str=Field(default="cash",pattern="^(cash|bank|wallet|other)$")
+    reference:str=Field(default="",max_length=120)
+    expense_date:date
+
+class CashClosingIn(BaseModel):
+    closing_date:date
+    counted_cash:Decimal=Field(ge=0,le=999999999)
+    note:str=Field(default="",max_length=300)
+
 class PaymentIn(BaseModel):
     amount:Decimal=Field(gt=0,le=999999999)
     method:str=Field(default="cash",pattern="^(cash|bank|wallet|other)$")
@@ -132,6 +208,16 @@ class SubscriptionOut(BaseModel):
     start_date:date
     end_date:date
     status:str
+
+class PortalLoginIn(BaseModel):
+    username:str=Field(min_length=2,max_length=64)
+    password:str=Field(min_length=1,max_length=128)
+class PortalAccessIn(BaseModel):
+    password:str=Field(min_length=12,max_length=128)
+class PortalRenewalIn(BaseModel):
+    note:str=Field(default="",max_length=300)
+class PortalRenewalStatusIn(BaseModel):
+    status:str=Field(pattern="^(approved|rejected)$")
 
 class SubscriberIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
@@ -208,14 +294,25 @@ def login(payload:LoginIn):
 @app.middleware("http")
 async def protect_api(request:Request,call_next):
     path=request.url.path
-    if path.startswith("/api/") and path not in {"/api/health","/api/login"}:
+    if path.startswith("/api/") and path not in {"/api/health","/api/login","/api/portal/login"}:
         auth=request.headers.get("authorization","")
         token=auth[7:] if auth.lower().startswith("bearer ") else ""
         claims=decode_token(token)
         if not claims:
             return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
         role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
-        if role!="admin":
+        if role=="subscriber":
+            if not path.startswith("/api/portal/"):
+                return JSONResponse(status_code=403,content={"detail":"بوابة المشتركين لا تسمح بالوصول إلى هذا المورد"})
+            db=SessionLocal()
+            try:
+                subscriber=db.query(Subscriber).filter_by(username=claims.get("sub"),active=True).first()
+                access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
+                if subscriber is None or access is None:
+                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف حساب البوابة؛ راجع مزود الخدمة"})
+            finally:
+                db.close()
+        elif role!="admin":
             # Re-check the account on every request so disabled users and changed roles
             # lose access immediately instead of retaining an 8-hour stale JWT.
             db=SessionLocal()
@@ -225,16 +322,16 @@ async def protect_api(request:Request,call_next):
                     return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
             finally:
                 db.close()
-            if (path.startswith("/api/reports") or path.startswith("/api/invoices")) and role!="finance":
+            if (path.startswith("/api/reports") or path.startswith("/api/invoices") or path.startswith("/api/expenses") or path.startswith("/api/debts") or path.startswith("/api/receipts") or path.startswith("/api/cashbox")) and role!="finance":
                 return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
             if path.startswith("/api/staff") or path.startswith("/api/audit"):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:
                 allowed={
-                    "network":("/api/routers","/api/nas","/api/radius"),
-                    "finance":("/api/invoices","/api/subscriptions"),
-                    "support":("/api/subscribers","/api/subscriptions"),
-                    "viewer":(),
+                    "network":("/api/routers","/api/nas","/api/radius","/api/notifications"),
+                    "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox","/api/notifications"),
+                    "support":("/api/subscribers","/api/subscriptions","/api/notifications","/api/portal/renewal-requests"),
+                    "viewer":("/api/notifications",),
                 }.get(role,())
                 if not any(path==prefix or path.startswith(prefix+"/") for prefix in allowed):
                     return JSONResponse(status_code=403,content={"detail":"لا تملك صلاحية تنفيذ هذه العملية"})
@@ -244,6 +341,122 @@ def db_session()->Generator[Session,None,None]:
     db=SessionLocal()
     try: yield db
     finally: db.close()
+
+@app.post("/api/portal/login")
+def portal_login(payload:PortalLoginIn,db:Session=Depends(db_session)):
+    subscriber=db.query(Subscriber).filter_by(username=payload.username,active=True).first()
+    access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
+    if access is None or not verify_password(payload.password,access.password_hash):
+        raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+    return {"access_token":issue_token(subscriber.username,"subscriber"),"token_type":"bearer","expires_in":28800}
+
+def _portal_subscriber(request:Request,db:Session)->Subscriber:
+    auth=request.headers.get("authorization","")
+    token=auth[7:] if auth.lower().startswith("bearer ") else ""
+    claims=decode_token(token)
+    if not claims or claims.get("role")!="subscriber": raise HTTPException(401,"يلزم تسجيل الدخول إلى بوابة المشتركين")
+    subscriber=db.query(Subscriber).filter_by(username=claims.get("sub"),active=True).first()
+    if subscriber is None or db.query(PortalAccessCredential.id).filter_by(subscriber_id=subscriber.id).first() is None:
+        raise HTTPException(401,"حساب البوابة غير متاح")
+    return subscriber
+
+@app.post("/api/subscribers/{subscriber_id}/portal-access")
+def set_portal_access(subscriber_id:int,payload:PortalAccessIn,request:Request,db:Session=Depends(db_session)):
+    subscriber=db.get(Subscriber,subscriber_id)
+    if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    record=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber_id).first()
+    if record is None:
+        record=PortalAccessCredential(subscriber_id=subscriber_id,password_hash=hash_password(payload.password)); db.add(record)
+    else: record.password_hash=hash_password(payload.password)
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    actor=claims.get("sub","admin")
+    db.add(AuditEvent(actor=actor,action="subscriber.portal_access_updated",target=str(subscriber_id),details="تم تعيين/تحديث كلمة مرور بوابة المشترك"))
+    db.commit()
+    return {"subscriber_id":subscriber_id,"username":subscriber.username,"portal_enabled":True}
+
+def _portal_radius_usage(username:str)->dict:
+    month_start=datetime.combine(date.today().replace(day=1),datetime.min.time())
+    if radius_engine is None:
+        return {"status":"not_configured","period_start":month_start.date().isoformat(),"download_bytes":0,"upload_bytes":0,"session_seconds":0,"active_sessions":[]}
+    try:
+        with radius_engine.connect() as conn:
+            totals=conn.execute(text("""
+                SELECT COALESCE(SUM(acctoutputoctets),0) AS download_bytes,
+                       COALESCE(SUM(acctinputoctets),0) AS upload_bytes,
+                       COALESCE(SUM(acctsessiontime),0) AS session_seconds
+                FROM radacct
+                WHERE username=:username AND acctstarttime>=:month_start
+            """),{"username":username,"month_start":month_start}).mappings().one()
+            sessions=conn.execute(text("""
+                SELECT radacctid,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,
+                       acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid
+                FROM radacct
+                WHERE username=:username AND acctstoptime IS NULL
+                ORDER BY acctstarttime DESC LIMIT 50
+            """),{"username":username}).mappings().all()
+        return {
+            "status":"connected",
+            "period_start":month_start.date().isoformat(),
+            "download_bytes":int(totals["download_bytes"] or 0),
+            "upload_bytes":int(totals["upload_bytes"] or 0),
+            "session_seconds":int(totals["session_seconds"] or 0),
+            "active_sessions":[{
+                "session_id":int(row["radacctid"]),"nas_ip":row["nasipaddress"],"ip_address":row["framedipaddress"],
+                "started_at":row["acctstarttime"],"updated_at":row["acctupdatetime"],
+                "session_seconds":int(row["acctsessiontime"] or 0),
+                "download_bytes":int(row["acctoutputoctets"] or 0),
+                "upload_bytes":int(row["acctinputoctets"] or 0),
+                "device":row["callingstationid"]
+            } for row in sessions]
+        }
+    except Exception:
+        return {"status":"unavailable","period_start":month_start.date().isoformat(),"download_bytes":0,"upload_bytes":0,"session_seconds":0,"active_sessions":[]}
+
+
+@app.get("/api/portal/account")
+def portal_account(request:Request,db:Session=Depends(db_session)):
+    subscriber=_portal_subscriber(request,db)
+    rows=db.query(Subscription,Plan).join(Plan,Subscription.plan_id==Plan.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Subscription.id.desc()).limit(20).all()
+    subscriptions=[{"id":s.id,"plan":p.name,"download_mbps":p.download_mbps,"upload_mbps":p.upload_mbps,"start_date":s.start_date,"end_date":s.end_date,"status":s.status} for s,p in rows]
+    invoices=db.query(Invoice,Subscription).join(Subscription,Invoice.subscription_id==Subscription.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Invoice.id.desc()).limit(100).all()
+    invoice_data=[]
+    for invoice,sub in invoices:
+        paid=Decimal(str(db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar() or 0))
+        invoice_data.append({"id":invoice.id,"number":invoice.invoice_number,"amount":invoice.amount,"paid":paid,"balance":max(Decimal("0.00"),invoice.amount-paid),"issue_date":invoice.issue_date,"due_date":invoice.due_date,"status":"paid" if paid>=invoice.amount else ("partial" if paid>0 else "unpaid")})
+    payments=db.query(Payment,Invoice).join(Invoice,Payment.invoice_id==Invoice.id).join(Subscription,Invoice.subscription_id==Subscription.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Payment.id.desc()).limit(100).all()
+    payment_data=[{"amount":p.amount,"method":p.method,"reference":p.reference,"paid_at":p.paid_at,"invoice_number":inv.invoice_number} for p,inv in payments]
+    latest=db.query(PortalRenewalRequest).filter_by(subscriber_id=subscriber.id).order_by(PortalRenewalRequest.id.desc()).first()
+    return {"subscriber":{"username":subscriber.username,"full_name":subscriber.full_name,"phone":subscriber.phone},"subscriptions":subscriptions,"invoices":invoice_data,"payments":payment_data,"renewal_request":({"id":latest.id,"status":latest.status,"note":latest.note,"requested_at":latest.requested_at} if latest else None),"usage":_portal_radius_usage(subscriber.username)}
+
+@app.post("/api/portal/renewal-requests",status_code=201)
+def create_portal_renewal_request(payload:PortalRenewalIn,request:Request,db:Session=Depends(db_session)):
+    subscriber=_portal_subscriber(request,db)
+    if db.query(PortalRenewalRequest.id).filter_by(subscriber_id=subscriber.id,status="pending").first():
+        raise HTTPException(409,"لديك طلب تجديد قيد المراجعة بالفعل")
+    item=PortalRenewalRequest(subscriber_id=subscriber.id,note=payload.note)
+    db.add(item); db.add(AuditEvent(actor="portal:"+subscriber.username,action="subscription.renewal_requested",target=str(subscriber.id),details=payload.note or "طلب تجديد من بوابة المشترك"))
+    db.commit(); db.refresh(item)
+    return {"id":item.id,"status":item.status,"requested_at":item.requested_at}
+
+@app.get("/api/portal/renewal-requests")
+def list_portal_renewal_requests(request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","support"}: raise HTTPException(403,"طلبات التجديد متاحة للمدير والدعم الفني فقط")
+    rows=db.query(PortalRenewalRequest,Subscriber).join(Subscriber,PortalRenewalRequest.subscriber_id==Subscriber.id).order_by(PortalRenewalRequest.requested_at.desc()).limit(300).all()
+    return [{"id":x.id,"subscriber_id":s.id,"username":s.username,"full_name":s.full_name,"phone":s.phone,"note":x.note,"status":x.status,"requested_at":x.requested_at,"handled_by":x.handled_by} for x,s in rows]
+
+@app.patch("/api/portal/renewal-requests/{request_id}")
+def update_portal_renewal_request(request_id:int,payload:PortalRenewalStatusIn,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","support"}: raise HTTPException(403,"هذه العملية متاحة للمدير والدعم الفني فقط")
+    item=db.get(PortalRenewalRequest,request_id)
+    if item is None: raise HTTPException(404,"طلب التجديد غير موجود")
+    if item.status!="pending": raise HTTPException(409,"تمت معالجة هذا الطلب مسبقاً")
+    item.status=payload.status; item.handled_by=claims.get("sub",""); item.handled_at=datetime.now(timezone.utc)
+    db.add(AuditEvent(actor=item.handled_by,action="subscription.renewal_request_"+payload.status,target=str(item.id),details=f"subscriber_id={item.subscriber_id}"))
+    db.commit()
+    return {"id":item.id,"status":item.status,"handled_by":item.handled_by,"handled_at":item.handled_at}
+
 
 @app.get("/api/staff",response_model=list[StaffOut])
 def list_staff(db:Session=Depends(db_session)):
@@ -273,6 +486,56 @@ def toggle_staff(staff_id:int,request:Request,db:Session=Depends(db_session)):
     db.commit()
     db.refresh(item)
     return item
+
+def _queue_notification(db:Session,role:str,kind:str,title:str,message:str,target:str,key:str):
+    if not db.query(Notification.id).filter_by(dedupe_key=key).first():
+        db.add(Notification(recipient_role=role,notification_type=kind,title=title,message=message,target=target,dedupe_key=key))
+
+def _refresh_notifications(db:Session):
+    today=date.today()
+    expiring=db.query(Subscription,Subscriber).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(Subscription.status=="active",Subscription.end_date>=today,Subscription.end_date<=today+timedelta(days=7)).all()
+    for sub,subscriber in expiring:
+        days=(sub.end_date-today).days
+        label="اليوم" if days==0 else f"خلال {days} أيام"
+        for role in ("admin","support"):
+            _queue_notification(db,role,"subscription_expiring","اقتراب انتهاء الاشتراك",f"اشتراك {subscriber.full_name} ({subscriber.username}) ينتهي {label} بتاريخ {sub.end_date}.",str(sub.id),f"subscription-expiring:{role}:{sub.id}:{sub.end_date}")
+    expired=db.query(Subscription,Subscriber).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(Subscription.status=="active",Subscription.end_date<today).all()
+    for sub,subscriber in expired:
+        for role in ("admin","support"):
+            _queue_notification(db,role,"subscription_expired","انتهاء الاشتراك",f"انتهى اشتراك {subscriber.full_name} ({subscriber.username}) بتاريخ {sub.end_date}.",str(sub.id),f"subscription-expired:{role}:{sub.id}:{sub.end_date}")
+    invoices=db.query(Invoice,Subscription,Subscriber).join(Subscription,Invoice.subscription_id==Subscription.id).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(Invoice.due_date<today).all()
+    for invoice,sub,subscriber in invoices:
+        paid=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar()
+        balance=max(Decimal("0.00"),invoice.amount-Decimal(str(paid or 0)))
+        if balance<=0: continue
+        for role in ("admin","finance"):
+            _queue_notification(db,role,"payment_overdue","فاتورة متأخرة السداد",f"الفاتورة {invoice.invoice_number} للمشترك {subscriber.full_name} متأخرة؛ المتبقي {balance} د.ع.",str(invoice.id),f"invoice-overdue:{role}:{invoice.id}:{invoice.due_date}")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+@app.get("/api/notifications")
+def list_notifications(request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
+    _refresh_notifications(db)
+    query=db.query(Notification)
+    if role!="admin": query=query.filter(Notification.recipient_role==role)
+    rows=query.order_by(Notification.created_at.desc(),Notification.id.desc()).limit(100).all()
+    return [{"id":x.id,"type":x.notification_type,"title":x.title,"message":x.message,"target":x.target,"created_at":x.created_at,"read":x.read_at is not None} for x in rows]
+
+@app.patch("/api/notifications/{notification_id}/read")
+def mark_notification_read(notification_id:int,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
+    item=db.get(Notification,notification_id)
+    if not item or (role!="admin" and item.recipient_role!=role):
+        raise HTTPException(404,"التنبيه غير موجود")
+    if item.read_at is None:
+        item.read_at=datetime.now(timezone.utc)
+        db.commit()
+    return {"id":item.id,"read":True}
 
 @app.get("/api/audit")
 def list_audit(db:Session=Depends(db_session)):
@@ -598,6 +861,34 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
     return item
 
 
+@app.post("/api/subscriptions/{subscription_id}/renew",response_model=SubscriptionOut,status_code=201)
+def renew_subscription(subscription_id:int,request:Request,db:Session=Depends(db_session)):
+    current=db.get(Subscription,subscription_id)
+    if current is None: raise HTTPException(404,"الاشتراك غير موجود")
+    subscriber=db.get(Subscriber,current.subscriber_id)
+    if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    if not subscriber.active: raise HTTPException(409,"لا يمكن تجديد اشتراك لمشترك موقوف")
+    plan=db.get(Plan,current.plan_id)
+    if plan is None or not plan.active: raise HTTPException(409,"الباقة غير موجودة أو موقوفة")
+    start_date=max(date.today(),current.end_date+timedelta(days=1)) if current.status=="active" else date.today()
+    end_date=start_date+timedelta(days=plan.validity_days-1)
+    renewed=Subscription(subscriber_id=subscriber.id,plan_id=plan.id,start_date=start_date,end_date=end_date,status="active")
+    db.add(renewed)
+    db.flush()
+    invoice=Invoice(
+        subscription_id=renewed.id,
+        invoice_number=f"RMP-{datetime.now(timezone.utc):%Y%m%d}-{renewed.id:06d}",
+        amount=plan.price,currency="IQD",issue_date=start_date,due_date=start_date
+    )
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    db.add(invoice)
+    db.add(AuditEvent(actor=actor,action="subscription.renewed",target=str(subscriber.id),details=f"subscription={renewed.id};from={start_date};to={end_date};plan={plan.id}"))
+    db.commit()
+    db.refresh(renewed)
+    _resync_saved_radius_credential(db,subscriber)
+    return renewed
+
+
 @app.get("/api/reports/financial")
 def financial_report(start_date:date|None=None,end_date:date|None=None,db:Session=Depends(db_session)):
     if start_date and end_date and end_date<start_date:
@@ -614,6 +905,13 @@ def financial_report(start_date:date|None=None,end_date:date|None=None,db:Sessio
     payment_count=payment_query.count()
     invoiced=invoice_query.with_entities(func.coalesce(func.sum(Invoice.amount),0)).scalar()
     methods=payment_query.with_entities(Payment.method,func.sum(Payment.amount),func.count(Payment.id)).group_by(Payment.method).all()
+    expense_query=db.query(Expense)
+    if start_date:
+        expense_query=expense_query.filter(Expense.expense_date>=start_date)
+    if end_date:
+        expense_query=expense_query.filter(Expense.expense_date<=end_date)
+    expenses=expense_query.with_entities(func.coalesce(func.sum(Expense.amount),0)).scalar()
+    expense_count=expense_query.count()
     outstanding=Decimal("0.00")
     overdue=Decimal("0.00")
     for invoice in db.query(Invoice).all():
@@ -628,6 +926,9 @@ def financial_report(start_date:date|None=None,end_date:date|None=None,db:Sessio
         "currency":"IQD",
         "collected":collected,
         "payment_count":payment_count,
+        "expenses":expenses,
+        "expense_count":expense_count,
+        "net_collected":Decimal(str(collected or 0))-Decimal(str(expenses or 0)),
         "invoiced":invoiced,
         "outstanding":outstanding,
         "overdue":overdue,
@@ -645,16 +946,105 @@ def list_invoices(db:Session=Depends(db_session)):
         result.append({"id":inv.id,"invoice_number":inv.invoice_number,"subscription_id":inv.subscription_id,"amount":inv.amount,"paid":total_paid,"balance":balance,"currency":inv.currency,"issue_date":inv.issue_date,"due_date":inv.due_date,"status":"paid" if balance==0 else ("partial" if total_paid>0 else "unpaid")})
     return result
 
+@app.get("/api/debts")
+def list_debts(db:Session=Depends(db_session)):
+    invoices=db.query(Invoice,Subscription,Subscriber).join(Subscription,Invoice.subscription_id==Subscription.id).join(Subscriber,Subscription.subscriber_id==Subscriber.id).order_by(Invoice.due_date.asc(),Invoice.id.asc()).limit(1000).all()
+    today=date.today()
+    result=[]
+    for invoice,subscription,subscriber in invoices:
+        paid=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar()
+        balance=max(Decimal("0.00"),invoice.amount-Decimal(str(paid or 0)))
+        if balance<=0: continue
+        overdue_days=max(0,(today-invoice.due_date).days)
+        result.append({"invoice_id":invoice.id,"invoice_number":invoice.invoice_number,"subscriber_id":subscriber.id,"subscriber_name":subscriber.full_name,"username":subscriber.username,"phone":subscriber.phone,"amount":invoice.amount,"paid":Decimal(str(paid or 0)),"balance":balance,"due_date":invoice.due_date,"overdue_days":overdue_days,"status":"overdue" if overdue_days else ("partial" if paid else "unpaid")})
+    return result
+
+@app.get("/api/expenses")
+def list_expenses(db:Session=Depends(db_session)):
+    rows=db.query(Expense).order_by(Expense.expense_date.desc(),Expense.id.desc()).limit(500).all()
+    return [{"id":x.id,"category":x.category,"description":x.description,"amount":x.amount,"method":x.method,"reference":x.reference,"expense_date":x.expense_date,"created_by":x.created_by,"created_at":x.created_at} for x in rows]
+
+@app.post("/api/expenses",status_code=201)
+def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_session)):
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    if payload.method=="cash" and db.query(CashClosing).filter_by(closing_date=payload.expense_date).first():
+        raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم؛ لا يمكن إضافة مصروف نقدي بأثر رجعي")
+    item=Expense(**payload.model_dump(),created_by=actor)
+    db.add(item)
+    db.flush()
+    db.add(AuditEvent(actor=actor,action="expense.created",target=str(item.id),details=f"category={item.category};amount={item.amount};method={item.method};date={item.expense_date}"))
+    db.commit()
+    db.refresh(item)
+    return {"id":item.id,"category":item.category,"description":item.description,"amount":item.amount,"method":item.method,"reference":item.reference,"expense_date":item.expense_date,"created_by":item.created_by,"created_at":item.created_at}
+
 @app.post("/api/invoices/{invoice_id}/payments",status_code=201)
-def record_payment(invoice_id:int,payload:PaymentIn,db:Session=Depends(db_session)):
+def record_payment(invoice_id:int,payload:PaymentIn,request:Request,db:Session=Depends(db_session)):
     invoice=db.get(Invoice,invoice_id)
     if not invoice: raise HTTPException(404,"الفاتورة غير موجودة")
     rows=db.query(Payment.amount).filter_by(invoice_id=invoice_id).all()
     total_paid=sum((row[0] for row in rows),Decimal("0.00"))
     if payload.amount > invoice.amount-total_paid: raise HTTPException(409,"قيمة الدفعة تتجاوز المبلغ المتبقي")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    today=date.today()
+    if payload.method=="cash" and db.query(CashClosing).filter_by(closing_date=today).first():
+        raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم؛ لا يمكن تسجيل دفعة نقدية جديدة")
     payment=Payment(invoice_id=invoice_id,**payload.model_dump())
-    db.add(payment); db.commit(); db.refresh(payment)
-    return {"id":payment.id,"invoice_id":invoice_id,"amount":payment.amount,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at}
+    db.add(payment)
+    db.flush()
+    receipt_number=f"RCP-{payment.paid_at.date().strftime('%Y%m%d')}-{payment.id:08d}"
+    receipt=PaymentReceipt(payment_id=payment.id,receipt_number=receipt_number,issued_by=actor)
+    db.add(receipt)
+    db.add(AuditEvent(actor=actor,action="payment.received",target=str(payment.id),details=f"invoice={invoice.invoice_number};amount={payment.amount};method={payment.method};receipt={receipt_number}"))
+    db.commit(); db.refresh(payment); db.refresh(receipt)
+    return {"id":payment.id,"invoice_id":invoice_id,"amount":payment.amount,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at,"receipt_id":receipt.id,"receipt_number":receipt.receipt_number}
+
+@app.get("/api/receipts")
+def list_receipts(db:Session=Depends(db_session)):
+    rows=db.query(PaymentReceipt,Payment,Invoice).join(Payment,PaymentReceipt.payment_id==Payment.id).join(Invoice,Payment.invoice_id==Invoice.id).order_by(PaymentReceipt.id.desc()).limit(500).all()
+    return [{"id":receipt.id,"receipt_number":receipt.receipt_number,"payment_id":payment.id,"invoice_number":invoice.invoice_number,"amount":payment.amount,"method":payment.method,"paid_at":payment.paid_at,"issued_by":receipt.issued_by} for receipt,payment,invoice in rows]
+
+@app.get("/api/receipts/{receipt_id}")
+def get_receipt(receipt_id:int,db:Session=Depends(db_session)):
+    row=db.query(PaymentReceipt,Payment,Invoice,Subscription,Subscriber).join(Payment,PaymentReceipt.payment_id==Payment.id).join(Invoice,Payment.invoice_id==Invoice.id).join(Subscription,Invoice.subscription_id==Subscription.id).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(PaymentReceipt.id==receipt_id).first()
+    if not row: raise HTTPException(404,"إيصال القبض غير موجود")
+    receipt,payment,invoice,subscription,subscriber=row
+    return {"id":receipt.id,"receipt_number":receipt.receipt_number,"payment_id":payment.id,"invoice_number":invoice.invoice_number,"subscriber_name":subscriber.full_name,"username":subscriber.username,"phone":subscriber.phone,"amount":payment.amount,"currency":invoice.currency,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at,"issued_by":receipt.issued_by}
+
+def _cashbox_totals(db:Session,closing_date:date):
+    start=datetime.combine(closing_date,datetime.min.time(),tzinfo=timezone.utc)
+    end=start+timedelta(days=1)
+    received=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.method=="cash",Payment.paid_at>=start,Payment.paid_at<end).scalar()
+    expenses=db.query(func.coalesce(func.sum(Expense.amount),0)).filter(Expense.method=="cash",Expense.expense_date==closing_date).scalar()
+    received=Decimal(str(received or 0)); expenses=Decimal(str(expenses or 0))
+    return {"closing_date":closing_date,"cash_received":received,"cash_expenses":expenses,"expected_cash":received-expenses}
+
+@app.get("/api/cashbox/preview")
+def preview_cashbox(closing_date:date|None=None,db:Session=Depends(db_session)):
+    day=closing_date or date.today()
+    existing=db.query(CashClosing).filter_by(closing_date=day).first()
+    return {**_cashbox_totals(db,day),"closed":existing is not None,"closing":({"id":existing.id,"counted_cash":existing.counted_cash,"difference":existing.difference,"created_by":existing.created_by,"created_at":existing.created_at} if existing else None)}
+
+@app.post("/api/cashbox/close",status_code=201)
+def close_cashbox(payload:CashClosingIn,request:Request,db:Session=Depends(db_session)):
+    if payload.closing_date>date.today(): raise HTTPException(422,"لا يمكن إغلاق صندوق تاريخ مستقبلي")
+    if db.query(CashClosing).filter_by(closing_date=payload.closing_date).first(): raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم مسبقاً")
+    totals=_cashbox_totals(db,payload.closing_date)
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    item=CashClosing(closing_date=payload.closing_date,cash_received=totals["cash_received"],cash_expenses=totals["cash_expenses"],expected_cash=totals["expected_cash"],counted_cash=payload.counted_cash,difference=payload.counted_cash-totals["expected_cash"],note=payload.note,created_by=actor)
+    db.add(item)
+    db.add(AuditEvent(actor=actor,action="cashbox.closed",target=payload.closing_date.isoformat(),details=f"expected={item.expected_cash};counted={item.counted_cash};difference={item.difference}"))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم بواسطة مستخدم آخر")
+    db.refresh(item)
+    return {"id":item.id,"closing_date":item.closing_date,"cash_received":item.cash_received,"cash_expenses":item.cash_expenses,"expected_cash":item.expected_cash,"counted_cash":item.counted_cash,"difference":item.difference,"note":item.note,"created_by":item.created_by,"created_at":item.created_at}
+
+@app.get("/api/cashbox/closings")
+def list_cashbox_closings(db:Session=Depends(db_session)):
+    rows=db.query(CashClosing).order_by(CashClosing.closing_date.desc()).limit(180).all()
+    return [{"id":x.id,"closing_date":x.closing_date,"cash_received":x.cash_received,"cash_expenses":x.cash_expenses,"expected_cash":x.expected_cash,"counted_cash":x.counted_cash,"difference":x.difference,"note":x.note,"created_by":x.created_by,"created_at":x.created_at} for x in rows]
 
 @app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
 def cancel_subscription(subscription_id:int,db:Session=Depends(db_session)):

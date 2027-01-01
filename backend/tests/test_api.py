@@ -175,3 +175,227 @@ def test_financial_report_totals(monkeypatch):
     assert float(data["outstanding"])==15000
     assert data["by_method"][0]["method"]=="cash"
     assert client.get("/api/reports/financial?start_date=2027-02-01&end_date=2027-01-01",headers=headers).status_code==422
+    # Create an isolated active subscription because earlier tests also verify cancellation.
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"renew-user-01","full_name":"Renewal Test User","phone":"000"
+    })
+    assert subscriber.status_code==201
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Renewal Test Plan","download_mbps":20,"upload_mbps":5,
+        "validity_days":30,"price":25000
+    })
+    assert plan.status_code==201
+    original=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":"2027-01-01","end_date":"2027-01-31"
+    })
+    assert original.status_code==201
+    renewed=client.post(f"/api/subscriptions/{original.json()['id']}/renew",headers=headers)
+    assert renewed.status_code==201
+    assert renewed.json()["start_date"]=="2027-02-01"
+    assert renewed.json()["end_date"]=="2027-03-02"
+    assert renewed.json()["id"]!=original.json()["id"]
+    invoices=client.get("/api/invoices",headers=headers).json()
+    assert any(x["subscription_id"]==renewed.json()["id"] for x in invoices)
+    audit=client.get("/api/audit",headers=headers).json()
+    assert any(x["action"]=="subscription.renewed" and x["target"]==str(subscriber.json()["id"]) for x in audit)
+
+
+def test_expenses_cashbox_and_financial_net(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    expense=client.post("/api/expenses",headers=headers,json={
+        "category":"صيانة الشبكة","description":"استبدال كابل","amount":12500,
+        "method":"cash","reference":"EXP-CI-01","expense_date":"2027-01-15"
+    })
+    assert expense.status_code==201
+    assert expense.json()["created_by"]=="admin"
+    listed=client.get("/api/expenses",headers=headers)
+    assert listed.status_code==200 and listed.json()[0]["id"]==expense.json()["id"]
+    report=client.get("/api/reports/financial?start_date=2027-01-01&end_date=2027-01-31",headers=headers)
+    assert report.status_code==200
+    data=report.json()
+    assert float(data["expenses"])==12500
+    assert data["expense_count"]==1
+    assert float(data["net_collected"])==float(data["collected"])-12500
+    assert any(x["action"]=="expense.created" for x in client.get("/api/audit",headers=headers).json())
+    invalid=client.post("/api/expenses",headers=headers,json={
+        "category":"x","amount":0,"expense_date":"2027-01-15"
+    })
+    assert invalid.status_code==422
+
+def test_debts_receipts_and_daily_cash_closing(monkeypatch):
+    from datetime import date
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    today=date.today().isoformat()
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"cash-close-ci","full_name":"Cash Closing Test","phone":"07700000000"
+    })
+    assert subscriber.status_code==201
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Cash Closing CI Plan","download_mbps":10,"upload_mbps":2,
+        "validity_days":30,"price":30000
+    })
+    assert plan.status_code==201
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":today,"end_date":today
+    })
+    assert subscription.status_code==201
+    invoices=client.get("/api/invoices",headers=headers).json()
+    invoice=next(x for x in invoices if x["subscription_id"]==subscription.json()["id"])
+    payment=client.post(f"/api/invoices/{invoice['id']}/payments",headers=headers,json={
+        "amount":10000,"method":"cash","reference":"CASH-CLOSE-CI"
+    })
+    assert payment.status_code==201
+    receipt_id=payment.json()["receipt_id"]
+    receipt=client.get(f"/api/receipts/{receipt_id}",headers=headers)
+    assert receipt.status_code==200
+    assert receipt.json()["receipt_number"]==payment.json()["receipt_number"]
+    assert receipt.json()["subscriber_name"]=="Cash Closing Test"
+    debts=client.get("/api/debts",headers=headers)
+    assert debts.status_code==200
+    debt=next(x for x in debts.json() if x["invoice_id"]==invoice["id"])
+    assert float(debt["balance"])==20000
+    preview=client.get(f"/api/cashbox/preview?closing_date={today}",headers=headers)
+    assert preview.status_code==200
+    assert float(preview.json()["cash_received"])>=10000
+    expected=float(preview.json()["expected_cash"])
+    closed=client.post("/api/cashbox/close",headers=headers,json={
+        "closing_date":today,"counted_cash":expected,"note":"CI daily close"
+    })
+    assert closed.status_code==201
+    assert float(closed.json()["difference"])==0
+    duplicate=client.post("/api/cashbox/close",headers=headers,json={
+        "closing_date":today,"counted_cash":expected
+    })
+    assert duplicate.status_code==409
+    blocked_payment=client.post(f"/api/invoices/{invoice['id']}/payments",headers=headers,json={
+        "amount":1000,"method":"cash"
+    })
+    assert blocked_payment.status_code==409
+    blocked_expense=client.post("/api/expenses",headers=headers,json={
+        "category":"اختبار","amount":100,"method":"cash","expense_date":today
+    })
+    assert blocked_expense.status_code==409
+    audit=client.get("/api/audit",headers=headers).json()
+    assert any(x["action"]=="payment.received" and x["target"]==str(payment.json()["id"]) for x in audit)
+    assert any(x["action"]=="cashbox.closed" and x["target"]==today for x in audit)
+
+def test_automatic_notifications_and_role_scoping(monkeypatch):
+    from datetime import date, timedelta
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    today=date.today()
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"notify-ci-user","full_name":"Notification Test","phone":"07700000001"
+    })
+    assert subscriber.status_code==201
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Notification CI Plan","download_mbps":8,"upload_mbps":2,
+        "validity_days":30,"price":25000
+    })
+    assert plan.status_code==201
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":(today-timedelta(days=1)).isoformat(),
+        "end_date":(today+timedelta(days=3)).isoformat()
+    })
+    assert subscription.status_code==201
+    first=client.get("/api/notifications",headers=headers)
+    assert first.status_code==200
+    kinds=[x["type"] for x in first.json()]
+    assert "subscription_expiring" in kinds
+    assert "payment_overdue" in kinds
+    second=client.get("/api/notifications",headers=headers)
+    assert second.status_code==200
+    assert len(second.json())==len(first.json())
+    alert=next(x for x in second.json() if x["type"]=="subscription_expiring")
+    marked=client.patch(f"/api/notifications/{alert['id']}/read",headers=headers)
+    assert marked.status_code==200 and marked.json()["read"] is True
+
+def test_subscriber_portal_auth_account_and_renewal_request(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    admin=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+admin.json()["access_token"]}
+    subscriber=client.post("/api/subscribers",headers=headers,json={"username":"portal-ci-user","full_name":"Portal CI User","phone":"07700000000"})
+    assert subscriber.status_code==201
+    sid=subscriber.json()["id"]
+    plan=client.post("/api/plans",headers=headers,json={"name":"Portal CI Plan","download_mbps":10,"upload_mbps":2,"validity_days":30,"price":30000})
+    assert plan.status_code==201
+    sub=client.post("/api/subscriptions",headers=headers,json={"subscriber_id":sid,"plan_id":plan.json()["id"],"start_date":"2027-01-01","end_date":"2027-01-31"})
+    assert sub.status_code==201
+    access=client.post(f"/api/subscribers/{sid}/portal-access",headers=headers,json={"password":"Portal-Strong-Password-123!"})
+    assert access.status_code==200 and access.json()["portal_enabled"] is True
+    login=client.post("/api/portal/login",json={"username":"portal-ci-user","password":"Portal-Strong-Password-123!"})
+    assert login.status_code==200
+    portal_headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    account=client.get("/api/portal/account",headers=portal_headers)
+    assert account.status_code==200 and account.json()["subscriber"]["username"]=="portal-ci-user"
+    assert account.json()["subscriptions"][0]["plan"]=="Portal CI Plan"
+    assert client.get("/api/subscribers",headers=portal_headers).status_code==403
+    renewal=client.post("/api/portal/renewal-requests",headers=portal_headers,json={"note":"أرغب بالتجديد"})
+    assert renewal.status_code==201
+    duplicate=client.post("/api/portal/renewal-requests",headers=portal_headers,json={})
+    assert duplicate.status_code==409
+    listed=client.get("/api/portal/renewal-requests",headers=headers)
+    assert listed.status_code==200 and listed.json()[0]["username"]=="portal-ci-user"
+    reviewed=client.patch(f"/api/portal/renewal-requests/{renewal.json()['id']}",headers=headers,json={"status":"approved"})
+    assert reviewed.status_code==200 and reviewed.json()["status"]=="approved"
+
+def test_portal_radius_usage_is_scoped_to_authenticated_subscriber(monkeypatch):
+    import app.main as api
+    from app.security import _password_hash
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+    from datetime import date, datetime
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    admin=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+admin.json()["access_token"]}
+    created=client.post("/api/subscribers",headers=headers,json={"username":"usage-owner","full_name":"Usage Owner","phone":"07700000001"})
+    assert created.status_code==201
+    sid=created.json()["id"]
+    assert client.post(f"/api/subscribers/{sid}/portal-access",headers=headers,json={"password":"Usage-Portal-Password-123!"}).status_code==200
+    other=client.post("/api/subscribers",headers=headers,json={"username":"usage-other","full_name":"Other User","phone":"07700000002"})
+    assert other.status_code==201
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, nasipaddress TEXT, framedipaddress TEXT, acctstarttime TEXT, acctupdatetime TEXT, acctsessiontime INTEGER, acctinputoctets INTEGER, acctoutputoctets INTEGER, callingstationid TEXT, acctstoptime TEXT)"))
+        now=datetime.now().replace(microsecond=0).isoformat(sep=" ")
+        month_start=date.today().replace(day=1).isoformat()
+        conn.execute(text("INSERT INTO radacct VALUES (1,'usage-owner','10.0.0.1','192.168.88.2',:started,:updated,3600,1500,3000,'AA:BB:CC:DD:EE:FF',NULL)"),{"started":now,"updated":now})
+        conn.execute(text("INSERT INTO radacct VALUES (2,'usage-other','10.0.0.2','192.168.88.3',:started,:updated,7200,9000,12000,'11:22:33:44:55:66',NULL)"),{"started":now,"updated":now})
+    api.radius_engine=radius_test_engine
+    login=client.post("/api/portal/login",json={"username":"usage-owner","password":"Usage-Portal-Password-123!"})
+    assert login.status_code==200
+    portal_headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    account=client.get("/api/portal/account",headers=portal_headers)
+    assert account.status_code==200
+    usage=account.json()["usage"]
+    assert usage["status"]=="connected"
+    assert usage["download_bytes"]==3000
+    assert usage["upload_bytes"]==1500
+    assert len(usage["active_sessions"])==1
+    assert usage["active_sessions"][0]["nas_ip"]=="10.0.0.1"
+    assert usage["active_sessions"][0]["session_id"]==1
+    assert usage["active_sessions"][0]["download_bytes"]==3000
+    assert usage["active_sessions"][0]["upload_bytes"]==1500
+    assert client.get("/api/radius/sessions",headers=portal_headers).status_code==403

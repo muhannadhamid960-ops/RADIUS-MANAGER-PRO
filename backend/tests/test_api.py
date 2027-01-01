@@ -358,3 +358,41 @@ def test_subscriber_portal_auth_account_and_renewal_request(monkeypatch):
     assert listed.status_code==200 and listed.json()[0]["username"]=="portal-ci-user"
     reviewed=client.patch(f"/api/portal/renewal-requests/{renewal.json()['id']}",headers=headers,json={"status":"approved"})
     assert reviewed.status_code==200 and reviewed.json()["status"]=="approved"
+
+def test_portal_radius_usage_is_scoped_to_authenticated_subscriber(monkeypatch):
+    import app.main as api
+    from app.security import _password_hash
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+    from datetime import date, datetime
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    admin=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+admin.json()["access_token"]}
+    created=client.post("/api/subscribers",headers=headers,json={"username":"usage-owner","full_name":"Usage Owner","phone":"07700000001"})
+    assert created.status_code==201
+    sid=created.json()["id"]
+    assert client.post(f"/api/subscribers/{sid}/portal-access",headers=headers,json={"password":"Usage-Portal-Password-123!"}).status_code==200
+    other=client.post("/api/subscribers",headers=headers,json={"username":"usage-other","full_name":"Other User","phone":"07700000002"})
+    assert other.status_code==201
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, nasipaddress TEXT, framedipaddress TEXT, acctstarttime TEXT, acctupdatetime TEXT, acctsessiontime INTEGER, acctinputoctets INTEGER, acctoutputoctets INTEGER, callingstationid TEXT, acctstoptime TEXT)"))
+        now=datetime.now().replace(microsecond=0).isoformat(sep=" ")
+        month_start=date.today().replace(day=1).isoformat()
+        conn.execute(text("INSERT INTO radacct VALUES (1,'usage-owner','10.0.0.1','192.168.88.2',:started,:updated,3600,1500,3000,'AA:BB:CC:DD:EE:FF',NULL)"),{"started":now,"updated":now})
+        conn.execute(text("INSERT INTO radacct VALUES (2,'usage-other','10.0.0.2','192.168.88.3',:started,:updated,7200,9000,12000,'11:22:33:44:55:66',NULL)"),{"started":now,"updated":now})
+    api.radius_engine=radius_test_engine
+    login=client.post("/api/portal/login",json={"username":"usage-owner","password":"Usage-Portal-Password-123!"})
+    assert login.status_code==200
+    portal_headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    account=client.get("/api/portal/account",headers=portal_headers)
+    assert account.status_code==200
+    usage=account.json()["usage"]
+    assert usage["status"]=="connected"
+    assert usage["download_bytes"]==3000
+    assert usage["upload_bytes"]==1500
+    assert len(usage["active_sessions"])==1
+    assert usage["active_sessions"][0]["nas_ip"]=="10.0.0.1"
+    assert client.get("/api/radius/sessions",headers=portal_headers).status_code==403

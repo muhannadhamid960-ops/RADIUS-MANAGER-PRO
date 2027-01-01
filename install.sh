@@ -22,7 +22,7 @@ RMP_SOURCE_DIR="$SOURCE_DIR" bash "$SOURCE_DIR/ops/preflight.sh"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql freeradius-utils
+apt-get install -y git python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql freeradius-utils
 systemctl enable --now mariadb nginx
 
 install -d -o root -g root "$APP_DIR"
@@ -89,6 +89,32 @@ bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
 
 install -m 750 "$APP_DIR/ops/backup.sh" /usr/local/sbin/radius-manager-pro-backup
 install -m 750 "$APP_DIR/ops/reset-admin-password.sh" /usr/local/sbin/radius-manager-pro-reset-admin
+install -m 750 "$APP_DIR/ops/update.sh" /usr/local/sbin/radius-manager-pro-update
+cat > /etc/tmpfiles.d/radius-manager-pro-update.conf <<'EOF'
+f /run/radius-manager-pro-update.request 0660 root www-data - -
+EOF
+cat > /etc/systemd/system/radius-manager-pro-update.service <<'EOF'
+[Unit]
+Description=RADIUS Manager Pro safe GitHub updater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/radius-manager-pro-update
+EOF
+cat > /etc/systemd/system/radius-manager-pro-update.path <<'EOF'
+[Unit]
+Description=Watch for RADIUS Manager Pro update requests
+
+[Path]
+PathExists=/run/radius-manager-pro-update.request
+Unit=radius-manager-pro-update.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemd-tmpfiles --create /etc/tmpfiles.d/radius-manager-pro-update.conf
 cat > /etc/systemd/system/radius-manager-pro-backup.service <<'EOF'
 [Unit]
 Description=RADIUS Manager Pro database backup
@@ -170,6 +196,7 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl daemon-reload
 systemctl enable --now radius-manager-pro-backup.timer
+systemctl enable --now radius-manager-pro-update.path
 systemctl enable --now radius-manager-pro
 systemctl restart radius-manager-pro nginx
 

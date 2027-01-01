@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 from typing import Generator
 import os
@@ -177,9 +177,9 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
         Subscription.end_date>=date.today(),
     ).order_by(Subscription.end_date.desc()).first()
     with radius_engine.begin() as conn:
-        conn.execute(text("DELETE FROM radcheck WHERE username=:u AND attribute IN ('Cleartext-Password','Auth-Type')"),{"u":subscriber.username})
+        conn.execute(text("DELETE FROM radcheck WHERE username=:u AND attribute IN ('Cleartext-Password','Auth-Type','Expiration')"),{"u":subscriber.username})
         conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Cleartext-Password',':=',:p)"),{"u":subscriber.username,"p":plain_password})
-        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute='Mikrotik-Rate-Limit'"),{"u":subscriber.username})
+        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute IN ('Mikrotik-Rate-Limit','Session-Timeout')"),{"u":subscriber.username})
         if not subscriber.active or active_sub is None:
             conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Auth-Type',':=','Reject')"),{"u":subscriber.username})
         else:
@@ -189,6 +189,21 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
             else:
                 rate=f"{plan.upload_mbps}M/{plan.download_mbps}M"
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Rate-Limit',':=',:rate)"),{"u":subscriber.username,"rate":rate})
+                expiry=(datetime.combine(active_sub.end_date + timedelta(days=1),datetime.min.time(),tzinfo=timezone.utc)-datetime.now(timezone.utc)).total_seconds()
+                conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Expiration',':=',:expiry)"),{"u":subscriber.username,"expiry":active_sub.end_date.strftime("%b %d %Y")})
+                conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:seconds)"),{"u":subscriber.username,"seconds":max(1,int(expiry))})
+
+
+def _resync_saved_radius_credential(db:Session,subscriber:Subscriber):
+    record=db.query(SubscriberCredential).filter_by(subscriber_id=subscriber.id).first()
+    if record is None or radius_engine is None: return None
+    try:
+        key=os.getenv("RADIUS_FERNET_KEY","")
+        password=Fernet(key.encode()).decrypt(record.encrypted_password.encode()).decode()
+        _sync_radius_credential(db,subscriber,password)
+        return True
+    except Exception:
+        return False
 
 @app.post("/api/subscribers/{subscriber_id}/credentials")
 def set_radius_credentials(subscriber_id:int,payload:RadiusCredentialIn,db:Session=Depends(db_session)):
@@ -277,6 +292,7 @@ def toggle_subscriber(subscriber_id:int,db:Session=Depends(db_session)):
     item=db.get(Subscriber,subscriber_id)
     if not item: raise HTTPException(404,"المشترك غير موجود")
     item.active=not item.active; db.commit(); db.refresh(item)
+    _resync_saved_radius_credential(db,item)
     return item
 
 @app.get("/api/plans",response_model=list[PlanOut])
@@ -308,6 +324,7 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
     db.add(item); db.flush()
     invoice=Invoice(subscription_id=item.id,invoice_number=f"RMP-{datetime.now(timezone.utc):%Y%m%d}-{item.id:06d}",amount=plan.price,currency="IQD",issue_date=payload.start_date,due_date=payload.start_date)
     db.add(invoice); db.commit(); db.refresh(item)
+    _resync_saved_radius_credential(db,subscriber)
     return item
 
 
@@ -338,6 +355,8 @@ def cancel_subscription(subscription_id:int,db:Session=Depends(db_session)):
     item=db.get(Subscription,subscription_id)
     if not item: raise HTTPException(404,"الاشتراك غير موجود")
     item.status="cancelled"; db.commit(); db.refresh(item)
+    subscriber=db.get(Subscriber,item.subscriber_id)
+    if subscriber: _resync_saved_radius_credential(db,subscriber)
     return item
 
 @app.patch("/api/plans/{plan_id}/toggle",response_model=PlanOut)

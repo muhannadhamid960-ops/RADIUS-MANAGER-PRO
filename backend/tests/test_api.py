@@ -200,3 +200,30 @@ def test_financial_report_totals(monkeypatch):
     audit=client.get("/api/audit",headers=headers).json()
     assert any(x["action"]=="subscription.renewed" and x["target"]==str(subscriber.json()["id"]) for x in audit)
 
+
+def test_expenses_cashbox_and_financial_net(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    expense=client.post("/api/expenses",headers=headers,json={
+        "category":"صيانة الشبكة","description":"استبدال كابل","amount":12500,
+        "method":"cash","reference":"EXP-CI-01","expense_date":"2027-01-15"
+    })
+    assert expense.status_code==201
+    assert expense.json()["created_by"]=="admin"
+    listed=client.get("/api/expenses",headers=headers)
+    assert listed.status_code==200 and listed.json()[0]["id"]==expense.json()["id"]
+    report=client.get("/api/reports/financial?start_date=2027-01-01&end_date=2027-01-31",headers=headers)
+    assert report.status_code==200
+    data=report.json()
+    assert float(data["expenses"])==12500
+    assert data["expense_count"]==1
+    assert float(data["net_collected"])==float(data["collected"])-12500
+    assert any(x["action"]=="expense.created" for x in client.get("/api/audit",headers=headers).json())
+    invalid=client.post("/api/expenses",headers=headers,json={
+        "category":"x","amount":0,"expense_date":"2027-01-15"
+    })
+    assert invalid.status_code==422

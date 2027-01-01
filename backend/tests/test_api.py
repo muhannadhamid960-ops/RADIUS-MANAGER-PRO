@@ -40,6 +40,41 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     })
     assert subscription.status_code == 201
 
+    import app.main as api
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+    from cryptography.fernet import Fernet
+    radius_test_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
+        conn.execute(text("CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, nasipaddress TEXT, framedipaddress TEXT, acctstarttime TEXT, acctupdatetime TEXT, acctsessiontime INTEGER, acctinputoctets INTEGER, acctoutputoctets INTEGER, callingstationid TEXT, acctstoptime TEXT)"))
+    api.radius_engine = radius_test_engine
+    monkeypatch.setenv("RADIUS_FERNET_KEY", Fernet.generate_key().decode())
+
+    nas = client.post("/api/nas", headers=headers, json={
+        "ip_address": "192.0.2.10", "shortname": "edge01",
+        "secret": "test-shared-secret-123"
+    })
+    assert nas.status_code == 201
+    assert client.get("/api/nas", headers=headers).json()[0]["nasname"] == "192.0.2.10"
+
+    credentials = client.post(f"/api/subscribers/{subscriber_id}/credentials", headers=headers, json={
+        "password": "Subscriber-Secret-123!"
+    })
+    assert credentials.status_code == 200
+    with radius_test_engine.connect() as conn:
+        check = conn.execute(text("SELECT attribute,value FROM radcheck WHERE username='ci-user-01'")).all()
+        reply = conn.execute(text("SELECT value FROM radreply WHERE username='ci-user-01' AND attribute='Mikrotik-Rate-Limit'")).scalar_one()
+    assert ("Cleartext-Password", "Subscriber-Secret-123!") in check
+    assert reply == "5M/20M"
+
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("INSERT INTO radacct (radacctid,username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid,acctstoptime) VALUES (1,'ci-user-01','192.0.2.10','10.0.0.5','2027-01-01 10:00:00',NULL,60,1024,2048,'AA:BB:CC:DD:EE:FF',NULL)"))
+    sessions = client.get("/api/radius/sessions", headers=headers).json()
+    assert len(sessions) == 1 and sessions[0]["username"] == "ci-user-01"
+
     invoices = client.get("/api/invoices", headers=headers).json()
     assert len(invoices) == 1
     invoice = invoices[0]

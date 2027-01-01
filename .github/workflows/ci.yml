@@ -27,4 +27,4 @@ jobs:
           sudo service mariadb start
           printf 'RADIUS_DB_NAME=radius\nRADIUS_DB_USER=radius_svc\nRADIUS_DB_PASSWORD=ci-secret-radius-1234567890\n' > /tmp/radius-manager-pro.env
           sudo bash radius/setup.sh /tmp/radius-manager-pro.env
-          grep -Eq '^[[:space:]]*read_clients = yes' /etc/freeradius/3.0/mods-available/sql
+          sudo grep -Eq '^[[:space:]]*read_clients = yes' /etc/freeradius/3.0/mods-available/sql

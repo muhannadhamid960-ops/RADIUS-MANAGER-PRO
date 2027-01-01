@@ -11,10 +11,12 @@
 - تهيئة مخططات قاعدة البيانات عبر Alembic bootstrap migration غير هدّامة.
 
 ## التثبيت
-على Ubuntu Server، من مجلد المشروع:
+على Ubuntu Server 22.04 أو أحدث، من مجلد المشروع الكامل:
 ```bash
+sudo bash ops/preflight.sh
 sudo bash install.sh
 ```
+يفحص البرنامج إصدار Ubuntu والمساحة الحرة والملفات الأساسية قبل تثبيت الحزم، ويعرض تنبيهات عند وجود خدمات تستخدم منافذ النظام. يلزم توفر 2GB مساحة حرة على الأقل واتصال إنترنت.
 عند التثبيت الأول تظهر كلمة مرور المدير مرة واحدة في الطرفية. احتفظ بها بأمان. لإعادة تعيينها لاحقاً شغّل `sudo radius-manager-pro-reset-admin` واحفظ كلمة المرور الجديدة فور ظهورها.
 
 ### تفعيل HTTPS
@@ -24,6 +26,16 @@ RMP_DOMAIN=radius.example.com
 RMP_EMAIL=admin@example.com
 ```
 يجب أن يشير سجل DNS إلى الخادم وأن يكون المنفذ 80 متاحاً للتحقق من Let's Encrypt. عند توفر القيمتين يهيئ المثبت شهادة TLS ويحول HTTP إلى HTTPS. لا تستخدم لوحة الإدارة أو ترسل أسراراً عبر الإنترنت قبل تفعيل HTTPS.
+
+## تنزيل المشروع الخاص بأمان
+المستودع خاص؛ لذلك يجب أن تسجّل الدخول إلى GitHub على الخادم قبل تنزيله. الخيار المفضل هو مفتاح SSH مخصص للخادم مع Deploy Key بصلاحية القراءة فقط، ثم:
+```bash
+git clone git@github.com:muhannadhamid960-ops/RADIUS-MANAGER-PRO.git
+cd RADIUS-MANAGER-PRO
+sudo bash ops/preflight.sh
+sudo bash install.sh
+```
+لا تضع Personal Access Token أو كلمة مرور GitHub داخل أمر `git clone` أو سجل الأوامر. لا تجعل المستودع عاماً لمجرد تسهيل التثبيت.
 
 ## ربط MikroTik
 1. على RouterOS v7 أنشئ مجموعة ومستخدماً مخصصين وثبّت شهادة TLS موثوقة لخدمة www-ssl:

@@ -53,6 +53,17 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     api.radius_engine = radius_test_engine
     monkeypatch.setenv("RADIUS_FERNET_KEY", Fernet.generate_key().decode())
 
+    router = client.post("/api/routers", headers=headers, json={
+        "name": "CI Router", "address": "router.example.test", "port": 443,
+        "username": "rmp-api", "password": "Router-Secret-123!"
+    })
+    assert router.status_code == 201
+    listed_routers = client.get("/api/routers", headers=headers).json()
+    assert listed_routers[0]["address"] == "router.example.test"
+    assert "encrypted_password" not in listed_routers[0]
+    stored_router = api.SessionLocal().query(api.MikrotikRouter).filter_by(id=router.json()["id"]).first()
+    assert stored_router.encrypted_password != "Router-Secret-123!"
+
     nas = client.post("/api/nas", headers=headers, json={
         "ip_address": "192.0.2.10", "shortname": "edge01",
         "secret": "test-shared-secret-123"

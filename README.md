@@ -18,12 +18,12 @@ sudo bash install.sh
 ## ربط MikroTik
 1. سجل عنوان IP الفعلي الذي سيصدر منه الراوتر طلبات RADIUS من تبويب أجهزة MikroTik.
 2. أدخل كلمة مرور RADIUS لكل مشترك، وأنشئ له اشتراكاً فعالاً.
-3. في RouterOS استبدل القيم التالية:
+3. أضف الراوتر في لوحة الإدارة بعنوان HTTPS، وأنشئ حساباً مخصصاً بصلاحيات REST API وread/write على RouterOS v7. يجب أن تكون شهادة HTTPS موثوقة؛ لا يتم تعطيل التحقق من الشهادة.\n4. في RouterOS استبدل القيم التالية:
 ```routeros
 /radius add service=ppp,hotspot address=<RADIUS_SERVER_IP> secret=<NAS_SHARED_SECRET> authentication-port=1812 accounting-port=1813
 /ppp aaa set use-radius=yes accounting=yes interim-update=5m
 ```
-4. فعّل استقبال رسائل الفصل على الراوتر بالأمر `/radius incoming set accept=yes port=1700`، وافتح UDP 1812 و1813 و1700 من عناوين NAS الموثوقة فقط. زر «فصل» في الجلسات يستخدم Disconnect-Message عبر radclient.
+5. فعّل استقبال رسائل الفصل على الراوتر بالأمر `/radius incoming set accept=yes port=1700`، وافتح UDP 1812 و1813 و1700 من عناوين NAS الموثوقة فقط. زر «فصل» في الجلسات يستخدم Disconnect-Message عبر radclient.
 
 MikroTik يفسر `Mikrotik-Rate-Limit` بصيغة rx/tx من منظور الراوتر: rx رفع المشترك وtx تنزيله. راجع [وثائق MikroTik الرسمية](https://help.mikrotik.com/docs/spaces/ROS/pages/328097/RADIUS).
 

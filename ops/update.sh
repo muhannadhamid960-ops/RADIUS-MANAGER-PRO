@@ -28,6 +28,17 @@ if [[ -x /usr/local/sbin/radius-manager-pro-backup ]]; then
 fi
 
 git -C "$APP_DIR" fetch --prune origin main
+
+# Never discard tracked local edits or unpublished local commits during an automatic update.
+if ! git -C "$APP_DIR" diff --quiet || ! git -C "$APP_DIR" diff --cached --quiet; then
+  echo "Tracked local changes detected; refusing to reset the production working tree." >&2
+  exit 1
+fi
+if [[ "$(git -C "$APP_DIR" rev-list --count origin/main..HEAD)" -gt 0 ]]; then
+  echo "Local commits are ahead of origin/main; refusing to discard them." >&2
+  exit 1
+fi
+
 git -C "$APP_DIR" checkout -B main origin/main
 git -C "$APP_DIR" reset --hard origin/main
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"

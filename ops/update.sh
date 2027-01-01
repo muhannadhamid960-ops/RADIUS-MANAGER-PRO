@@ -23,6 +23,10 @@ fi
 exec 9>/run/lock/radius-manager-pro-update.lock
 flock -n 9 || { echo "An update is already running"; exit 1; }
 
+if [[ -x /usr/local/sbin/radius-manager-pro-backup ]]; then
+  /usr/local/sbin/radius-manager-pro-backup
+fi
+
 git -C "$APP_DIR" fetch --prune origin main
 git -C "$APP_DIR" checkout -B main origin/main
 git -C "$APP_DIR" reset --hard origin/main

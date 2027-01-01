@@ -374,6 +374,45 @@ def set_portal_access(subscriber_id:int,payload:PortalAccessIn,request:Request,d
     db.commit()
     return {"subscriber_id":subscriber_id,"username":subscriber.username,"portal_enabled":True}
 
+def _portal_radius_usage(username:str)->dict:
+    month_start=datetime.combine(date.today().replace(day=1),datetime.min.time())
+    if radius_engine is None:
+        return {"status":"not_configured","period_start":month_start.date().isoformat(),"download_bytes":0,"upload_bytes":0,"session_seconds":0,"active_sessions":[]}
+    try:
+        with radius_engine.connect() as conn:
+            totals=conn.execute(text("""
+                SELECT COALESCE(SUM(acctoutputoctets),0) AS download_bytes,
+                       COALESCE(SUM(acctinputoctets),0) AS upload_bytes,
+                       COALESCE(SUM(acctsessiontime),0) AS session_seconds
+                FROM radacct
+                WHERE username=:username AND acctstarttime>=:month_start
+            """),{"username":username,"month_start":month_start}).mappings().one()
+            sessions=conn.execute(text("""
+                SELECT nasipaddress,framedipaddress,acctstarttime,acctupdatetime,
+                       acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid
+                FROM radacct
+                WHERE username=:username AND acctstoptime IS NULL
+                ORDER BY acctstarttime DESC LIMIT 50
+            """),{"username":username}).mappings().all()
+        return {
+            "status":"connected",
+            "period_start":month_start.date().isoformat(),
+            "download_bytes":int(totals["download_bytes"] or 0),
+            "upload_bytes":int(totals["upload_bytes"] or 0),
+            "session_seconds":int(totals["session_seconds"] or 0),
+            "active_sessions":[{
+                "nas_ip":row["nasipaddress"],"ip_address":row["framedipaddress"],
+                "started_at":row["acctstarttime"],"updated_at":row["acctupdatetime"],
+                "session_seconds":int(row["acctsessiontime"] or 0),
+                "download_bytes":int(row["acctoutputoctets"] or 0),
+                "upload_bytes":int(row["acctinputoctets"] or 0),
+                "device":row["callingstationid"]
+            } for row in sessions]
+        }
+    except Exception:
+        return {"status":"unavailable","period_start":month_start.date().isoformat(),"download_bytes":0,"upload_bytes":0,"session_seconds":0,"active_sessions":[]}
+
+
 @app.get("/api/portal/account")
 def portal_account(request:Request,db:Session=Depends(db_session)):
     subscriber=_portal_subscriber(request,db)
@@ -387,7 +426,7 @@ def portal_account(request:Request,db:Session=Depends(db_session)):
     payments=db.query(Payment,Invoice).join(Invoice,Payment.invoice_id==Invoice.id).join(Subscription,Invoice.subscription_id==Subscription.id).filter(Subscription.subscriber_id==subscriber.id).order_by(Payment.id.desc()).limit(100).all()
     payment_data=[{"amount":p.amount,"method":p.method,"reference":p.reference,"paid_at":p.paid_at,"invoice_number":inv.invoice_number} for p,inv in payments]
     latest=db.query(PortalRenewalRequest).filter_by(subscriber_id=subscriber.id).order_by(PortalRenewalRequest.id.desc()).first()
-    return {"subscriber":{"username":subscriber.username,"full_name":subscriber.full_name,"phone":subscriber.phone},"subscriptions":subscriptions,"invoices":invoice_data,"payments":payment_data,"renewal_request":({"id":latest.id,"status":latest.status,"note":latest.note,"requested_at":latest.requested_at} if latest else None)}
+    return {"subscriber":{"username":subscriber.username,"full_name":subscriber.full_name,"phone":subscriber.phone},"subscriptions":subscriptions,"invoices":invoice_data,"payments":payment_data,"renewal_request":({"id":latest.id,"status":latest.status,"note":latest.note,"requested_at":latest.requested_at} if latest else None),"usage":_portal_radius_usage(subscriber.username)}
 
 @app.post("/api/portal/renewal-requests",status_code=201)
 def create_portal_renewal_request(payload:PortalRenewalIn,request:Request,db:Session=Depends(db_session)):

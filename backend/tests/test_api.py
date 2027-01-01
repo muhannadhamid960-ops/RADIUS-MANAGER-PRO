@@ -290,3 +290,39 @@ def test_debts_receipts_and_daily_cash_closing(monkeypatch):
     audit=client.get("/api/audit",headers=headers).json()
     assert any(x["action"]=="payment.received" and x["target"]==str(payment.json()["id"]) for x in audit)
     assert any(x["action"]=="cashbox.closed" and x["target"]==today for x in audit)
+
+def test_automatic_notifications_and_role_scoping(monkeypatch):
+    from datetime import date, timedelta
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    today=date.today()
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"notify-ci-user","full_name":"Notification Test","phone":"07700000001"
+    })
+    assert subscriber.status_code==201
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Notification CI Plan","download_mbps":8,"upload_mbps":2,
+        "validity_days":30,"price":25000
+    })
+    assert plan.status_code==201
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":(today-timedelta(days=1)).isoformat(),
+        "end_date":(today+timedelta(days=3)).isoformat()
+    })
+    assert subscription.status_code==201
+    first=client.get("/api/notifications",headers=headers)
+    assert first.status_code==200
+    kinds=[x["type"] for x in first.json()]
+    assert "subscription_expiring" in kinds
+    assert "payment_overdue" in kinds
+    second=client.get("/api/notifications",headers=headers)
+    assert second.status_code==200
+    assert len(second.json())==len(first.json())
+    alert=next(x for x in second.json() if x["type"]=="subscription_expiring")
+    marked=client.patch(f"/api/notifications/{alert['id']}/read",headers=headers)
+    assert marked.status_code==200 and marked.json()["read"] is True

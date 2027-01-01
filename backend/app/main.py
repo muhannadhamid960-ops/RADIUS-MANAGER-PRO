@@ -502,4 +502,7 @@ def toggle_plan(plan_id:int,db:Session=Depends(db_session)):
     item=db.get(Plan,plan_id)
     if not item: raise HTTPException(404,"الباقة غير موجودة")
     item.active=not item.active; db.commit(); db.refresh(item)
+    subscribers=db.query(Subscriber).join(Subscription,Subscription.subscriber_id==Subscriber.id).filter(Subscription.plan_id==item.id,Subscription.status=="active").all()
+    for subscriber in subscribers:
+        _resync_saved_radius_credential(db,subscriber)
     return item

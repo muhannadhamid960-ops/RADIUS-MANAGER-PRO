@@ -81,6 +81,16 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     assert ("Cleartext-Password", "Subscriber-Secret-123!") in check
     assert reply == "5M/20M"
 
+    toggled_plan = client.patch(f"/api/plans/{plan_id}/toggle", headers=headers)
+    assert toggled_plan.status_code == 200
+    with radius_test_engine.connect() as conn:
+        plan_reject = conn.execute(text("SELECT value FROM radcheck WHERE username='ci-user-01' AND attribute='Auth-Type'")).scalar_one()
+    assert plan_reject == "Reject"
+    client.patch(f"/api/plans/{plan_id}/toggle", headers=headers)
+    with radius_test_engine.connect() as conn:
+        active_rate = conn.execute(text("SELECT value FROM radreply WHERE username='ci-user-01' AND attribute='Mikrotik-Rate-Limit'")).scalar_one()
+    assert active_rate == "5M/20M"
+
     with radius_test_engine.begin() as conn:
         conn.execute(text("INSERT INTO radacct (radacctid,username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid,acctstoptime) VALUES (1,'ci-user-01','192.0.2.10','10.0.0.5','2027-01-01 10:00:00',NULL,60,1024,2048,'AA:BB:CC:DD:EE:FF',NULL)"))
     sessions = client.get("/api/radius/sessions", headers=headers).json()

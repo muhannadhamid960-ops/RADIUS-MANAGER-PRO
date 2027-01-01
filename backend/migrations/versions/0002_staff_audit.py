@@ -8,7 +8,10 @@ branch_labels = None
 depends_on = None
 
 def upgrade():
-    op.create_table(
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("staff_users"):
+        op.create_table(
         "staff_users",
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("username", sa.String(64), nullable=False),
@@ -18,8 +21,9 @@ def upgrade():
         sa.Column("active", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("created_at", sa.DateTime(), nullable=False),
     )
-    op.create_index("ix_staff_users_username", "staff_users", ["username"], unique=True)
-    op.create_table(
+        op.create_index("ix_staff_users_username", "staff_users", ["username"], unique=True)
+    if not inspector.has_table("audit_events"):
+        op.create_table(
         "audit_events",
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("actor", sa.String(64), nullable=False),
@@ -28,9 +32,9 @@ def upgrade():
         sa.Column("details", sa.String(500), nullable=False, server_default=""),
         sa.Column("created_at", sa.DateTime(), nullable=False),
     )
-    op.create_index("ix_audit_events_actor", "audit_events", ["actor"])
-    op.create_index("ix_audit_events_action", "audit_events", ["action"])
-    op.create_index("ix_audit_events_created_at", "audit_events", ["created_at"])
+        op.create_index("ix_audit_events_actor", "audit_events", ["actor"])
+        op.create_index("ix_audit_events_action", "audit_events", ["action"])
+        op.create_index("ix_audit_events_created_at", "audit_events", ["created_at"])
 
 def downgrade():
     op.drop_index("ix_audit_events_created_at", table_name="audit_events")

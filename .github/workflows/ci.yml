@@ -32,3 +32,5 @@ jobs:
           sudo grep -Eq '^[[:space:]]*driver = "rlm_sql_mysql"' /etc/freeradius/3.0/mods-available/sql
           sudo mysql radius -e "INSERT INTO radcheck (username,attribute,op,value) VALUES ('ci-radius-user','Cleartext-Password',':=','ci-radius-pass')"
           radtest ci-radius-user ci-radius-pass 127.0.0.1 0 testing123
+          sudo grep -Eq '^[[:space:]]*sql[[:space:]]*$' /etc/freeradius/3.0/sites-enabled/default
+          sudo grep -Eq '^[[:space:]]*sql[[:space:]]*$' /etc/freeradius/3.0/sites-enabled/inner-tunnel

@@ -273,6 +273,9 @@ class StaffIn(BaseModel):
     password:str=Field(min_length=12,max_length=128)
     role:str=Field(pattern="^(network|finance|support|viewer)$")
 
+class StaffPasswordIn(BaseModel):
+    password:str=Field(min_length=12,max_length=128)
+
 class StaffOut(BaseModel):
     id:int
     username:str
@@ -533,6 +536,16 @@ def toggle_staff(staff_id:int,request:Request,db:Session=Depends(db_session)):
     db.commit()
     db.refresh(item)
     return item
+
+@app.patch("/api/staff/{staff_id}/password")
+def reset_staff_password(staff_id:int,payload:StaffPasswordIn,request:Request,db:Session=Depends(db_session)):
+    item=db.get(StaffUser,staff_id)
+    if item is None: raise HTTPException(404,"الموظف غير موجود")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    item.password_hash=hash_password(payload.password)
+    db.add(AuditEvent(actor=actor,action="staff.password_reset",target=item.username,details="تم تغيير كلمة مرور الموظف"))
+    db.commit()
+    return {"success":True,"message":"تم تغيير كلمة مرور الموظف بنجاح"}
 
 def _queue_notification(db:Session,role:str,kind:str,title:str,message:str,target:str,key:str):
     if not db.query(Notification.id).filter_by(dedupe_key=key).first():

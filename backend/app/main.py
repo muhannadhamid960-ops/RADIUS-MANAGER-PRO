@@ -2,6 +2,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 from typing import Generator
 import os
+import hashlib
 import ipaddress
 import asyncio
 import shutil
@@ -26,6 +27,12 @@ RADIUS_DATABASE_URL=os.getenv("RADIUS_DATABASE_URL","")
 radius_engine=create_engine(RADIUS_DATABASE_URL,pool_pre_ping=True) if RADIUS_DATABASE_URL else None
 
 class Base(DeclarativeBase): pass
+
+class LoginAttempt(Base):
+    __tablename__="login_attempts"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    attempt_key:Mapped[str]=mapped_column(String(64),index=True)
+    attempted_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
 
 class StaffUser(Base):
     __tablename__="staff_users"
@@ -278,22 +285,55 @@ class LoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=1,max_length=256)
 
+LOGIN_WINDOW=timedelta(minutes=15)
+LOGIN_MAX_FAILURES=5
+
+def _login_attempt_key(request:Request,username:str)->str:
+    # Use the direct TCP peer address; do not trust spoofable X-Forwarded-For headers.
+    peer=request.client.host if request.client else "unknown"
+    value=f"{peer}|{username.strip().casefold()}"
+    return hashlib.sha256(value.encode()).hexdigest()
+
+def _check_login_throttle(db:Session,request:Request,username:str)->str:
+    key=_login_attempt_key(request,username)
+    cutoff=datetime.now(timezone.utc)-LOGIN_WINDOW
+    failures=db.query(LoginAttempt).filter(
+        LoginAttempt.attempt_key==key,
+        LoginAttempt.attempted_at>=cutoff,
+    ).count()
+    if failures>=LOGIN_MAX_FAILURES:
+        raise HTTPException(429,"تم تجاوز عدد محاولات الدخول؛ حاول بعد 15 دقيقة",headers={"Retry-After":"900"})
+    return key
+
+def _record_login_failure(db:Session,key:str):
+    db.add(LoginAttempt(attempt_key=key,attempted_at=datetime.now(timezone.utc)))
+    db.commit()
+
+def _clear_login_failures(db:Session,key:str):
+    db.query(LoginAttempt).filter_by(attempt_key=key).delete(synchronize_session=False)
+    # Opportunistically prune old rows to keep the table bounded.
+    db.query(LoginAttempt).filter(LoginAttempt.attempted_at<datetime.now(timezone.utc)-timedelta(days=2)).delete(synchronize_session=False)
+    db.commit()
+
 @app.post("/api/login")
-def login(payload:LoginIn):
-    expected_user=os.getenv("ADMIN_USERNAME","admin")
-    password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
-    if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
-        role="admin"
-    else:
-        db=SessionLocal()
-        try:
+def login(payload:LoginIn,request:Request):
+    db=SessionLocal()
+    try:
+        key=_check_login_throttle(db,request,payload.username)
+        expected_user=os.getenv("ADMIN_USERNAME","admin")
+        password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
+        if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
+            role="admin"
+        else:
             staff=db.query(StaffUser).filter_by(username=payload.username,active=True).first()
             if staff is None or not verify_password(payload.password,staff.password_hash):
+                _record_login_failure(db,key)
                 raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
             role=staff.role
-        finally:
-            db.close()
-    return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
+        _clear_login_failures(db,key)
+        return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
+    finally:
+        db.close()
 
 @app.middleware("http")
 async def protect_api(request:Request,call_next):
@@ -347,11 +387,14 @@ def db_session()->Generator[Session,None,None]:
     finally: db.close()
 
 @app.post("/api/portal/login")
-def portal_login(payload:PortalLoginIn,db:Session=Depends(db_session)):
+def portal_login(payload:PortalLoginIn,request:Request,db:Session=Depends(db_session)):
+    key=_check_login_throttle(db,request,payload.username)
     subscriber=db.query(Subscriber).filter_by(username=payload.username,active=True).first()
     access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
     if access is None or not verify_password(payload.password,access.password_hash):
+        _record_login_failure(db,key)
         raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+    _clear_login_failures(db,key)
     return {"access_token":issue_token(subscriber.username,"subscriber"),"token_type":"bearer","expires_in":28800}
 
 def _portal_subscriber(request:Request,db:Session)->Subscriber:

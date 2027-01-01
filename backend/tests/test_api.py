@@ -94,3 +94,9 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
         "amount": 20000, "method": "cash"
     })
     assert overpayment.status_code == 409
+
+    cancelled = client.patch(f"/api/subscriptions/{subscription.json()['id']}/cancel", headers=headers)
+    assert cancelled.status_code == 200
+    with radius_test_engine.connect() as conn:
+        reject = conn.execute(text("SELECT value FROM radcheck WHERE username='ci-user-01' AND attribute='Auth-Type'")).scalar_one()
+    assert reject == "Reject"

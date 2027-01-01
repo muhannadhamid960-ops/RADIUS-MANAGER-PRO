@@ -214,7 +214,7 @@ async def protect_api(request:Request,call_next):
         claims=decode_token(token)
         if not claims:
             return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
-        role=claims.get("role","viewer")
+        role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
         if role!="admin":
             # Re-check the account on every request so disabled users and changed roles
             # lose access immediately instead of retaining an 8-hour stale JWT.

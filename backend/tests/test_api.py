@@ -151,3 +151,8 @@ def test_staff_roles_and_audit(monkeypatch):
     audit=client.get("/api/audit",headers=admin_headers)
     assert audit.status_code==200
     assert any(row["action"]=="staff.created" and row["target"]=="finance01" for row in audit.json())
+
+    # Deactivation must invalidate an already-issued access token immediately.
+    staff_id=created.json()["id"]
+    assert client.patch(f"/api/staff/{staff_id}/toggle",headers=admin_headers).status_code==200
+    assert client.get("/api/subscribers",headers=staff_headers).status_code==401

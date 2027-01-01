@@ -615,14 +615,21 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
 
 def _resync_saved_radius_credential(db:Session,subscriber:Subscriber):
     record=db.query(SubscriberCredential).filter_by(subscriber_id=subscriber.id).first()
-    if record is None or radius_engine is None: return None
+    if record is None:
+        return None
+    if radius_engine is None:
+        raise HTTPException(503,"تم حفظ بيانات النظام، لكن اتصال FreeRADIUS غير مهيأ؛ لم تتم مزامنة بيانات المشترك")
     try:
         key=os.getenv("RADIUS_FERNET_KEY","")
+        if not key:
+            raise HTTPException(503,"تم حفظ بيانات النظام، لكن مفتاح تشفير RADIUS غير مهيأ")
         password=Fernet(key.encode()).decrypt(record.encrypted_password.encode()).decode()
         _sync_radius_credential(db,subscriber,password)
         return True
-    except Exception:
-        return False
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502,"تم حفظ التغيير في النظام، لكن فشلت مزامنته مع FreeRADIUS؛ أعد المزامنة قبل اعتبار العملية مكتملة") from exc
 
 @app.post("/api/subscribers/{subscriber_id}/credentials")
 def set_radius_credentials(subscriber_id:int,payload:RadiusCredentialIn,db:Session=Depends(db_session)):
@@ -865,8 +872,15 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
 def renew_subscription(subscription_id:int,request:Request,db:Session=Depends(db_session)):
     current=db.get(Subscription,subscription_id)
     if current is None: raise HTTPException(404,"الاشتراك غير موجود")
-    subscriber=db.get(Subscriber,current.subscriber_id)
+    subscriber=db.query(Subscriber).filter_by(id=current.subscriber_id).with_for_update().first()
     if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    newer_active=db.query(Subscription.id).filter(
+        Subscription.subscriber_id==subscriber.id,
+        Subscription.id>current.id,
+        Subscription.status=="active",
+    ).first()
+    if newer_active:
+        raise HTTPException(409,"تم إنشاء تجديد أحدث لهذا المشترك بالفعل؛ افتح الاشتراك الأحدث لتجديده")
     if not subscriber.active: raise HTTPException(409,"لا يمكن تجديد اشتراك لمشترك موقوف")
     plan=db.get(Plan,current.plan_id)
     if plan is None or not plan.active: raise HTTPException(409,"الباقة غير موجودة أو موقوفة")
@@ -979,7 +993,7 @@ def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_sessi
 
 @app.post("/api/invoices/{invoice_id}/payments",status_code=201)
 def record_payment(invoice_id:int,payload:PaymentIn,request:Request,db:Session=Depends(db_session)):
-    invoice=db.get(Invoice,invoice_id)
+    invoice=db.query(Invoice).filter_by(id=invoice_id).with_for_update().first()
     if not invoice: raise HTTPException(404,"الفاتورة غير موجودة")
     rows=db.query(Payment.amount).filter_by(invoice_id=invoice_id).all()
     total_paid=sum((row[0] for row in rows),Decimal("0.00"))

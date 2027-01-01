@@ -122,3 +122,37 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     with radius_test_engine.connect() as conn:
         reject = conn.execute(text("SELECT value FROM radcheck WHERE username='ci-user-01' AND attribute='Auth-Type'")).scalar_one()
     assert reject == "Reject"
+
+def test_staff_roles_and_audit(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", _password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET", "ci-secret-key-with-at-least-32-characters-long")
+    admin_login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    assert admin_login.status_code==200
+    admin_headers={"Authorization":"Bearer "+admin_login.json()["access_token"]}
+    created=client.post("/api/staff",headers=admin_headers,json={
+        "username":"finance01","full_name":"Finance Operator",
+        "password":"Finance-Staff-Password-123!","role":"finance"
+    })
+    assert created.status_code==201
+    assert created.json()["role"]=="finance"
+    assert "password_hash" not in created.json()
+    staff_login=client.post("/api/login",json={
+        "username":"finance01","password":"Finance-Staff-Password-123!"
+    })
+    assert staff_login.status_code==200
+    staff_headers={"Authorization":"Bearer "+staff_login.json()["access_token"]}
+    assert client.get("/api/subscribers",headers=staff_headers).status_code==200
+    assert client.post("/api/subscribers",headers=staff_headers,json={
+        "username":"blocked-user","full_name":"Blocked User","phone":""
+    }).status_code==403
+    assert client.get("/api/staff",headers=staff_headers).status_code==403
+    audit=client.get("/api/audit",headers=admin_headers)
+    assert audit.status_code==200
+    assert any(row["action"]=="staff.created" and row["target"]=="finance01" for row in audit.json())
+
+    # Deactivation must invalidate an already-issued access token immediately.
+    staff_id=created.json()["id"]
+    assert client.patch(f"/api/staff/{staff_id}/toggle",headers=admin_headers).status_code==200
+    assert client.get("/api/subscribers",headers=staff_headers).status_code==401

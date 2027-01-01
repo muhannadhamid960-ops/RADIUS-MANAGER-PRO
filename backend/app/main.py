@@ -13,7 +13,7 @@ import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text
+from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token, hash_password
 from cryptography.fernet import Fernet, InvalidToken
@@ -225,6 +225,8 @@ async def protect_api(request:Request,call_next):
                     return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
             finally:
                 db.close()
+            if path.startswith("/api/reports") and role!="finance":
+                return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
             if path.startswith("/api/staff") or path.startswith("/api/audit"):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:
@@ -595,6 +597,42 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
     _resync_saved_radius_credential(db,subscriber)
     return item
 
+
+@app.get("/api/reports/financial")
+def financial_report(start_date:date|None=None,end_date:date|None=None,db:Session=Depends(db_session)):
+    if start_date and end_date and end_date<start_date:
+        raise HTTPException(422,"تاريخ النهاية يسبق تاريخ البداية")
+    payment_query=db.query(Payment)
+    invoice_query=db.query(Invoice)
+    if start_date:
+        payment_query=payment_query.filter(Payment.paid_at>=datetime.combine(start_date,datetime.min.time()))
+        invoice_query=invoice_query.filter(Invoice.issue_date>=start_date)
+    if end_date:
+        payment_query=payment_query.filter(Payment.paid_at<datetime.combine(end_date+timedelta(days=1),datetime.min.time()))
+        invoice_query=invoice_query.filter(Invoice.issue_date<=end_date)
+    collected=payment_query.with_entities(func.coalesce(func.sum(Payment.amount),0)).scalar()
+    payment_count=payment_query.count()
+    invoiced=invoice_query.with_entities(func.coalesce(func.sum(Invoice.amount),0)).scalar()
+    methods=payment_query.with_entities(Payment.method,func.sum(Payment.amount),func.count(Payment.id)).group_by(Payment.method).all()
+    outstanding=Decimal("0.00")
+    overdue=Decimal("0.00")
+    for invoice in db.query(Invoice).all():
+        paid=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar()
+        balance=max(Decimal("0.00"),invoice.amount-Decimal(str(paid or 0)))
+        outstanding+=balance
+        if invoice.due_date<date.today():
+            overdue+=balance
+    return {
+        "start_date":start_date,
+        "end_date":end_date,
+        "currency":"IQD",
+        "collected":collected,
+        "payment_count":payment_count,
+        "invoiced":invoiced,
+        "outstanding":outstanding,
+        "overdue":overdue,
+        "by_method":[{"method":method,"amount":amount,"count":count} for method,amount,count in methods],
+    }
 
 @app.get("/api/invoices")
 def list_invoices(db:Session=Depends(db_session)):

@@ -113,6 +113,26 @@ class Payment(Base):
     reference:Mapped[str]=mapped_column(String(120),default="")
     paid_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class Expense(Base):
+    __tablename__="expenses"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    category:Mapped[str]=mapped_column(String(80),index=True)
+    description:Mapped[str]=mapped_column(String(240),default="")
+    amount:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    method:Mapped[str]=mapped_column(String(30),default="cash")
+    reference:Mapped[str]=mapped_column(String(120),default="")
+    expense_date:Mapped[date]=mapped_column(Date,index=True)
+    created_by:Mapped[str]=mapped_column(String(64))
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class ExpenseIn(BaseModel):
+    category:str=Field(min_length=2,max_length=80)
+    description:str=Field(default="",max_length=240)
+    amount:Decimal=Field(gt=0,le=999999999)
+    method:str=Field(default="cash",pattern="^(cash|bank|wallet|other)$")
+    reference:str=Field(default="",max_length=120)
+    expense_date:date
+
 class PaymentIn(BaseModel):
     amount:Decimal=Field(gt=0,le=999999999)
     method:str=Field(default="cash",pattern="^(cash|bank|wallet|other)$")
@@ -225,14 +245,14 @@ async def protect_api(request:Request,call_next):
                     return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
             finally:
                 db.close()
-            if (path.startswith("/api/reports") or path.startswith("/api/invoices")) and role!="finance":
+            if (path.startswith("/api/reports") or path.startswith("/api/invoices") or path.startswith("/api/expenses")) and role!="finance":
                 return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
             if path.startswith("/api/staff") or path.startswith("/api/audit"):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:
                 allowed={
                     "network":("/api/routers","/api/nas","/api/radius"),
-                    "finance":("/api/invoices","/api/subscriptions"),
+                    "finance":("/api/invoices","/api/subscriptions","/api/expenses"),
                     "support":("/api/subscribers","/api/subscriptions"),
                     "viewer":(),
                 }.get(role,())
@@ -642,6 +662,13 @@ def financial_report(start_date:date|None=None,end_date:date|None=None,db:Sessio
     payment_count=payment_query.count()
     invoiced=invoice_query.with_entities(func.coalesce(func.sum(Invoice.amount),0)).scalar()
     methods=payment_query.with_entities(Payment.method,func.sum(Payment.amount),func.count(Payment.id)).group_by(Payment.method).all()
+    expense_query=db.query(Expense)
+    if start_date:
+        expense_query=expense_query.filter(Expense.expense_date>=start_date)
+    if end_date:
+        expense_query=expense_query.filter(Expense.expense_date<=end_date)
+    expenses=expense_query.with_entities(func.coalesce(func.sum(Expense.amount),0)).scalar()
+    expense_count=expense_query.count()
     outstanding=Decimal("0.00")
     overdue=Decimal("0.00")
     for invoice in db.query(Invoice).all():
@@ -656,6 +683,9 @@ def financial_report(start_date:date|None=None,end_date:date|None=None,db:Sessio
         "currency":"IQD",
         "collected":collected,
         "payment_count":payment_count,
+        "expenses":expenses,
+        "expense_count":expense_count,
+        "net_collected":Decimal(str(collected or 0))-Decimal(str(expenses or 0)),
         "invoiced":invoiced,
         "outstanding":outstanding,
         "overdue":overdue,
@@ -672,6 +702,22 @@ def list_invoices(db:Session=Depends(db_session)):
         balance=max(Decimal("0.00"),inv.amount-total_paid)
         result.append({"id":inv.id,"invoice_number":inv.invoice_number,"subscription_id":inv.subscription_id,"amount":inv.amount,"paid":total_paid,"balance":balance,"currency":inv.currency,"issue_date":inv.issue_date,"due_date":inv.due_date,"status":"paid" if balance==0 else ("partial" if total_paid>0 else "unpaid")})
     return result
+
+@app.get("/api/expenses")
+def list_expenses(db:Session=Depends(db_session)):
+    rows=db.query(Expense).order_by(Expense.expense_date.desc(),Expense.id.desc()).limit(500).all()
+    return [{"id":x.id,"category":x.category,"description":x.description,"amount":x.amount,"method":x.method,"reference":x.reference,"expense_date":x.expense_date,"created_by":x.created_by,"created_at":x.created_at} for x in rows]
+
+@app.post("/api/expenses",status_code=201)
+def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_session)):
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    item=Expense(**payload.model_dump(),created_by=actor)
+    db.add(item)
+    db.flush()
+    db.add(AuditEvent(actor=actor,action="expense.created",target=str(item.id),details=f"category={item.category};amount={item.amount};method={item.method};date={item.expense_date}"))
+    db.commit()
+    db.refresh(item)
+    return {"id":item.id,"category":item.category,"description":item.description,"amount":item.amount,"method":item.method,"reference":item.reference,"expense_date":item.expense_date,"created_by":item.created_by,"created_at":item.created_at}
 
 @app.post("/api/invoices/{invoice_id}/payments",status_code=201)
 def record_payment(invoice_id:int,payload:PaymentIn,db:Session=Depends(db_session)):

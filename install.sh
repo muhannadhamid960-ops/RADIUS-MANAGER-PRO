@@ -102,6 +102,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+EnvironmentFile=$ENV_FILE
 ExecStart=/usr/local/sbin/radius-manager-pro-update
 EOF
 cat > /etc/systemd/system/radius-manager-pro-update.path <<'EOF'

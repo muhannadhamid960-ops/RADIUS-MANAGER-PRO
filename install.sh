@@ -13,16 +13,18 @@ fi
 . /etc/os-release
 if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubuntu" >&2; exit 1; fi
 
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -f "$SOURCE_DIR/backend/app/main.py" || ! -f "$SOURCE_DIR/web/index.html" || ! -f "$SOURCE_DIR/ops/preflight.sh" ]]; then
+  echo "شغّل المثبت من مجلد المشروع الكامل الذي يحتوي backend/ و web/ و ops/." >&2
+  exit 1
+fi
+RMP_SOURCE_DIR="$SOURCE_DIR" bash "$SOURCE_DIR/ops/preflight.sh"
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql freeradius-utils
 systemctl enable --now mariadb nginx
 
-SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ ! -f "$SOURCE_DIR/backend/app/main.py" || ! -f "$SOURCE_DIR/web/index.html" ]]; then
-  echo "شغّل المثبت من مجلد المشروع الذي يحتوي backend/ و web/." >&2
-  exit 1
-fi
 install -d -o root -g root "$APP_DIR"
 if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
   rsync -a --delete --exclude ".venv/" "$SOURCE_DIR/" "$APP_DIR/"
@@ -140,11 +142,25 @@ server {
     server_name _;
     root /opt/radius-manager-pro/web;
     index index.html;
+    client_max_body_size 2m;
+    server_tokens off;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    location = /index.html {
+        add_header Cache-Control "no-store, max-age=0" always;
+        try_files $uri =404;
+    }
     location /api/ {
         proxy_pass http://127.0.0.1:8000/api/;
+        proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
     }
     location / { try_files $uri $uri/ =404; }
 }

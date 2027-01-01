@@ -213,7 +213,7 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
                 rate=f"{plan.upload_mbps}M/{plan.download_mbps}M"
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Rate-Limit',':=',:rate)"),{"u":subscriber.username,"rate":rate})
                 expiry=(datetime.combine(active_sub.end_date + timedelta(days=1),datetime.min.time(),tzinfo=timezone.utc)-datetime.now(timezone.utc)).total_seconds()
-                conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Expiration',':=',:expiry)"),{"u":subscriber.username,"expiry":active_sub.end_date.strftime("%b %d %Y")})
+                conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Expiration','==',:expiry)"),{"u":subscriber.username,"expiry":(active_sub.end_date + timedelta(days=1)).strftime("%b %d %Y 00:00:00")})
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:seconds)"),{"u":subscriber.username,"seconds":max(1,int(expiry))})
 
 

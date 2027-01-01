@@ -8,8 +8,9 @@ warn() { echo "تنبيه: $*" >&2; }
 [[ -r /etc/os-release ]] || fail "تعذر تحديد نظام التشغيل."
 . /etc/os-release
 [[ "${ID:-}" == "ubuntu" ]] || fail "النظام المدعوم هو Ubuntu Server فقط."
-VERSION_MAJOR="${VERSION_ID%%.*}"
-[[ "${VERSION_MAJOR}" =~ ^[0-9]+$ ]] && (( VERSION_MAJOR >= 22 )) || fail "يتطلب Ubuntu 22.04 أو أحدث."
+if ! dpkg --compare-versions "${VERSION_ID}" ge "24.04"; then
+  fail "يتطلب Ubuntu 24.04 LTS أو أحدث؛ الإصدار الحالي هو ${VERSION_ID}."
+fi
 
 for command in apt-get systemctl python3 df awk; do
   command -v "$command" >/dev/null 2>&1 || fail "الأمر المطلوب غير موجود: $command"

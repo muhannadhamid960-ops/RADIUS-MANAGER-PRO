@@ -274,6 +274,74 @@ class LoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=1,max_length=256)
 
+@app.post("/api/login")
+def login(payload:LoginIn):
+    expected_user=os.getenv("ADMIN_USERNAME","admin")
+    password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
+    if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
+        role="admin"
+    else:
+        db=SessionLocal()
+        try:
+            staff=db.query(StaffUser).filter_by(username=payload.username,active=True).first()
+            if staff is None or not verify_password(payload.password,staff.password_hash):
+                raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+            role=staff.role
+        finally:
+            db.close()
+    return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
+
+@app.middleware("http")
+async def protect_api(request:Request,call_next):
+    path=request.url.path
+    if path.startswith("/api/") and path not in {"/api/health","/api/login","/api/portal/login"}:
+        auth=request.headers.get("authorization","")
+        token=auth[7:] if auth.lower().startswith("bearer ") else ""
+        claims=decode_token(token)
+        if not claims:
+            return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
+        role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
+        if role=="subscriber":
+            if not path.startswith("/api/portal/"):
+                return JSONResponse(status_code=403,content={"detail":"بوابة المشتركين لا تسمح بالوصول إلى هذا المورد"})
+            db=SessionLocal()
+            try:
+                subscriber=db.query(Subscriber).filter_by(username=claims.get("sub"),active=True).first()
+                access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
+                if subscriber is None or access is None:
+                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف حساب البوابة؛ راجع مزود الخدمة"})
+            finally:
+                db.close()
+        elif role!="admin":
+            # Re-check the account on every request so disabled users and changed roles
+            # lose access immediately instead of retaining an 8-hour stale JWT.
+            db=SessionLocal()
+            try:
+                staff=db.query(StaffUser).filter_by(username=claims.get("sub"),active=True).first()
+                if staff is None or staff.role!=role:
+                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
+            finally:
+                db.close()
+            if (path.startswith("/api/reports") or path.startswith("/api/invoices") or path.startswith("/api/expenses") or path.startswith("/api/debts") or path.startswith("/api/receipts") or path.startswith("/api/cashbox")) and role!="finance":
+                return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
+            if path.startswith("/api/staff") or path.startswith("/api/audit"):
+                return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
+            if request.method not in {"GET","HEAD","OPTIONS"}:
+                allowed={
+                    "network":("/api/routers","/api/nas","/api/radius","/api/notifications"),
+                    "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox","/api/notifications"),
+                    "support":("/api/subscribers","/api/subscriptions","/api/notifications","/api/portal/renewal-requests"),
+                    "viewer":("/api/notifications",),
+                }.get(role,())
+                if not any(path==prefix or path.startswith(prefix+"/") for prefix in allowed):
+                    return JSONResponse(status_code=403,content={"detail":"لا تملك صلاحية تنفيذ هذه العملية"})
+    return await call_next(request)
+
+def db_session()->Generator[Session,None,None]:
+    db=SessionLocal()
+    try: yield db
+    finally: db.close()
+
 @app.post("/api/portal/login")
 def portal_login(payload:PortalLoginIn,db:Session=Depends(db_session)):
     subscriber=db.query(Subscriber).filter_by(username=payload.username,active=True).first()
@@ -350,73 +418,6 @@ def update_portal_renewal_request(request_id:int,payload:PortalRenewalStatusIn,r
     db.commit()
     return {"id":item.id,"status":item.status,"handled_by":item.handled_by,"handled_at":item.handled_at}
 
-@app.post("/api/login")
-def login(payload:LoginIn):
-    expected_user=os.getenv("ADMIN_USERNAME","admin")
-    password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
-    if payload.username == expected_user and password_hash and verify_password(payload.password,password_hash):
-        role="admin"
-    else:
-        db=SessionLocal()
-        try:
-            staff=db.query(StaffUser).filter_by(username=payload.username,active=True).first()
-            if staff is None or not verify_password(payload.password,staff.password_hash):
-                raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
-            role=staff.role
-        finally:
-            db.close()
-    return {"access_token":issue_token(payload.username,role),"token_type":"bearer","expires_in":28800,"role":role}
-
-@app.middleware("http")
-async def protect_api(request:Request,call_next):
-    path=request.url.path
-    if path.startswith("/api/") and path not in {"/api/health","/api/login","/api/portal/login"}:
-        auth=request.headers.get("authorization","")
-        token=auth[7:] if auth.lower().startswith("bearer ") else ""
-        claims=decode_token(token)
-        if not claims:
-            return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
-        role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
-        if role=="subscriber":
-            if not path.startswith("/api/portal/"):
-                return JSONResponse(status_code=403,content={"detail":"بوابة المشتركين لا تسمح بالوصول إلى هذا المورد"})
-            db=SessionLocal()
-            try:
-                subscriber=db.query(Subscriber).filter_by(username=claims.get("sub"),active=True).first()
-                access=db.query(PortalAccessCredential).filter_by(subscriber_id=subscriber.id).first() if subscriber else None
-                if subscriber is None or access is None:
-                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف حساب البوابة؛ راجع مزود الخدمة"})
-            finally:
-                db.close()
-        elif role!="admin":
-            # Re-check the account on every request so disabled users and changed roles
-            # lose access immediately instead of retaining an 8-hour stale JWT.
-            db=SessionLocal()
-            try:
-                staff=db.query(StaffUser).filter_by(username=claims.get("sub"),active=True).first()
-                if staff is None or staff.role!=role:
-                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
-            finally:
-                db.close()
-            if (path.startswith("/api/reports") or path.startswith("/api/invoices") or path.startswith("/api/expenses") or path.startswith("/api/debts") or path.startswith("/api/receipts") or path.startswith("/api/cashbox")) and role!="finance":
-                return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
-            if path.startswith("/api/staff") or path.startswith("/api/audit"):
-                return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
-            if request.method not in {"GET","HEAD","OPTIONS"}:
-                allowed={
-                    "network":("/api/routers","/api/nas","/api/radius","/api/notifications"),
-                    "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox","/api/notifications"),
-                    "support":("/api/subscribers","/api/subscriptions","/api/notifications","/api/portal/renewal-requests"),
-                    "viewer":("/api/notifications",),
-                }.get(role,())
-                if not any(path==prefix or path.startswith(prefix+"/") for prefix in allowed):
-                    return JSONResponse(status_code=403,content={"detail":"لا تملك صلاحية تنفيذ هذه العملية"})
-    return await call_next(request)
-
-def db_session()->Generator[Session,None,None]:
-    db=SessionLocal()
-    try: yield db
-    finally: db.close()
 
 @app.get("/api/staff",response_model=list[StaffOut])
 def list_staff(db:Session=Depends(db_session)):

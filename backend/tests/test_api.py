@@ -326,3 +326,35 @@ def test_automatic_notifications_and_role_scoping(monkeypatch):
     alert=next(x for x in second.json() if x["type"]=="subscription_expiring")
     marked=client.patch(f"/api/notifications/{alert['id']}/read",headers=headers)
     assert marked.status_code==200 and marked.json()["read"] is True
+
+def test_subscriber_portal_auth_account_and_renewal_request(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    admin=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+admin.json()["access_token"]}
+    subscriber=client.post("/api/subscribers",headers=headers,json={"username":"portal-ci-user","full_name":"Portal CI User","phone":"07700000000"})
+    assert subscriber.status_code==201
+    sid=subscriber.json()["id"]
+    plan=client.post("/api/plans",headers=headers,json={"name":"Portal CI Plan","download_mbps":10,"upload_mbps":2,"validity_days":30,"price":30000})
+    assert plan.status_code==201
+    sub=client.post("/api/subscriptions",headers=headers,json={"subscriber_id":sid,"plan_id":plan.json()["id"],"start_date":"2027-01-01","end_date":"2027-01-31"})
+    assert sub.status_code==201
+    access=client.post(f"/api/subscribers/{sid}/portal-access",headers=headers,json={"password":"Portal-Strong-Password-123!"})
+    assert access.status_code==200 and access.json()["portal_enabled"] is True
+    login=client.post("/api/portal/login",json={"username":"portal-ci-user","password":"Portal-Strong-Password-123!"})
+    assert login.status_code==200
+    portal_headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    account=client.get("/api/portal/account",headers=portal_headers)
+    assert account.status_code==200 and account.json()["subscriber"]["username"]=="portal-ci-user"
+    assert account.json()["subscriptions"][0]["plan"]=="Portal CI Plan"
+    assert client.get("/api/subscribers",headers=portal_headers).status_code==403
+    renewal=client.post("/api/portal/renewal-requests",headers=portal_headers,json={"note":"أرغب بالتجديد"})
+    assert renewal.status_code==201
+    duplicate=client.post("/api/portal/renewal-requests",headers=portal_headers,json={})
+    assert duplicate.status_code==409
+    listed=client.get("/api/portal/renewal-requests",headers=headers)
+    assert listed.status_code==200 and listed.json()[0]["username"]=="portal-ci-user"
+    reviewed=client.patch(f"/api/portal/renewal-requests/{renewal.json()['id']}",headers=headers,json={"status":"approved"})
+    assert reviewed.status_code==200 and reviewed.json()["status"]=="approved"

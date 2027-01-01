@@ -282,7 +282,7 @@ def create_router(payload:RouterIn,db:Session=Depends(db_session)):
     try:
         address=str(ipaddress.ip_address(address))
     except ValueError:
-        if not re.fullmatch(r"(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\\.([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",address):
+        if not re.fullmatch(r"(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",address):
             raise HTTPException(422,"عنوان الراوتر يجب أن يكون IP أو اسم مضيف صحيح")
     if db.query(MikrotikRouter).filter_by(address=address).first():
         raise HTTPException(409,"هذا الراوتر مسجل مسبقاً")
@@ -324,7 +324,7 @@ async def router_ppp_active(router_id:int,db:Session=Depends(db_session)):
 
 @app.delete("/api/routers/{router_id}/ppp-active/{session_id}")
 async def router_disconnect_ppp(router_id:int,session_id:str,db:Session=Depends(db_session)):
-    if not re.fullmatch(r"\\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
+    if not re.fullmatch(r"\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
     router=db.get(MikrotikRouter,router_id)
     if router is None: raise HTTPException(404,"الراوتر غير موجود")
     base,username,password=_router_credentials(router)

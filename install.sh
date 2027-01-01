@@ -98,6 +98,7 @@ chmod 440 /etc/sudoers.d/rmp-reload-freeradius
 visudo -cf /etc/sudoers.d/rmp-reload-freeradius
 
 install -m 750 "$APP_DIR/ops/backup.sh" /usr/local/sbin/radius-manager-pro-backup
+install -m 750 "$APP_DIR/ops/reset-admin-password.sh" /usr/local/sbin/radius-manager-pro-reset-admin
 cat > /etc/systemd/system/radius-manager-pro-backup.service <<'EOF'
 [Unit]
 Description=RADIUS Manager Pro database backup

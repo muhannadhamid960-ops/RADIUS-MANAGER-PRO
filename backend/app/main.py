@@ -388,7 +388,7 @@ def _portal_radius_usage(username:str)->dict:
                 WHERE username=:username AND acctstarttime>=:month_start
             """),{"username":username,"month_start":month_start}).mappings().one()
             sessions=conn.execute(text("""
-                SELECT nasipaddress,framedipaddress,acctstarttime,acctupdatetime,
+                SELECT radacctid,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,
                        acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid
                 FROM radacct
                 WHERE username=:username AND acctstoptime IS NULL
@@ -401,7 +401,7 @@ def _portal_radius_usage(username:str)->dict:
             "upload_bytes":int(totals["upload_bytes"] or 0),
             "session_seconds":int(totals["session_seconds"] or 0),
             "active_sessions":[{
-                "nas_ip":row["nasipaddress"],"ip_address":row["framedipaddress"],
+                "session_id":int(row["radacctid"]),"nas_ip":row["nasipaddress"],"ip_address":row["framedipaddress"],
                 "started_at":row["acctstarttime"],"updated_at":row["acctupdatetime"],
                 "session_seconds":int(row["acctsessiontime"] or 0),
                 "download_bytes":int(row["acctoutputoctets"] or 0),

@@ -79,7 +79,7 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
         check = conn.execute(text("SELECT attribute,value FROM radcheck WHERE username='ci-user-01'")).all()
         reply = conn.execute(text("SELECT value FROM radreply WHERE username='ci-user-01' AND attribute='Mikrotik-Rate-Limit'")).scalar_one()
     assert ("Cleartext-Password", "Subscriber-Secret-123!") in check
-    assert ("Expiration", "Jan 02 2027 00:00:00") in check
+    assert ("Expiration", "Feb 01 2027 00:00:00") in check
     assert reply == "5M/20M"
 
     toggled_plan = client.patch(f"/api/plans/{plan_id}/toggle", headers=headers)

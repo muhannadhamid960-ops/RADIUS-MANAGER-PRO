@@ -187,7 +187,8 @@ def record_payment(invoice_id:int,payload:PaymentIn,db:Session=Depends(db_sessio
     payment=Payment(invoice_id=invoice_id,**payload.model_dump())
     db.add(payment); db.commit(); db.refresh(payment)
     return {"id":payment.id,"invoice_id":invoice_id,"amount":payment.amount,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at}
-\n@app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
+
+@app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
 def cancel_subscription(subscription_id:int,db:Session=Depends(db_session)):
     item=db.get(Subscription,subscription_id)
     if not item: raise HTTPException(404,"الاشتراك غير موجود")

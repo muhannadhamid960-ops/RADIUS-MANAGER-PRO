@@ -175,3 +175,15 @@ def test_financial_report_totals(monkeypatch):
     assert float(data["outstanding"])==15000
     assert data["by_method"][0]["method"]=="cash"
     assert client.get("/api/reports/financial?start_date=2027-02-01&end_date=2027-01-01",headers=headers).status_code==422
+    # Renewing creates a separate dated subscription and invoice without overwriting history.
+    subscriptions=client.get("/api/subscriptions",headers=headers).json()
+    active_subscription=next(x for x in subscriptions if x["status"]=="active")
+    renewed=client.post(f"/api/subscriptions/{active_subscription['id']}/renew",headers=headers)
+    assert renewed.status_code==201
+    assert renewed.json()["start_date"]=="2027-02-01"
+    assert renewed.json()["end_date"]=="2027-03-02"
+    assert renewed.json()["id"]!=active_subscription["id"]
+    assert client.get("/api/invoices",headers=headers).status_code==200
+    audit=client.get("/api/audit",headers=headers).json()
+    assert any(x["action"]=="subscription.renewed" for x in audit)
+

@@ -43,6 +43,31 @@ class Subscription(Base):
     status:Mapped[str]=mapped_column(String(20),default="active",index=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class Invoice(Base):
+    __tablename__="invoices"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscription_id:Mapped[int]=mapped_column(ForeignKey("subscriptions.id"),unique=True,index=True)
+    invoice_number:Mapped[str]=mapped_column(String(40),unique=True,index=True)
+    amount:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    currency:Mapped[str]=mapped_column(String(3),default="IQD")
+    issue_date:Mapped[date]=mapped_column(Date)
+    due_date:Mapped[date]=mapped_column(Date)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class Payment(Base):
+    __tablename__="payments"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    invoice_id:Mapped[int]=mapped_column(ForeignKey("invoices.id"),index=True)
+    amount:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    method:Mapped[str]=mapped_column(String(30),default="cash")
+    reference:Mapped[str]=mapped_column(String(120),default="")
+    paid_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class PaymentIn(BaseModel):
+    amount:Decimal=Field(gt=0,le=999999999)
+    method:str=Field(default="cash",pattern="^(cash|bank|wallet|other)$")
+    reference:str=Field(default="",max_length=120)
+
 class SubscriptionIn(BaseModel):
     subscriber_id:int=Field(gt=0)
     plan_id:int=Field(gt=0)
@@ -135,10 +160,34 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
     if not plan.active: raise HTTPException(409,"الباقة موقوفة")
     if payload.end_date < payload.start_date: raise HTTPException(422,"تاريخ الانتهاء يسبق تاريخ البداية")
     item=Subscription(**payload.model_dump(),status="active")
-    db.add(item); db.commit(); db.refresh(item)
+    db.add(item); db.flush()
+    invoice=Invoice(subscription_id=item.id,invoice_number=f"RMP-{datetime.now(timezone.utc):%Y%m%d}-{item.id:06d}",amount=plan.price,currency="IQD",issue_date=payload.start_date,due_date=payload.start_date)
+    db.add(invoice); db.commit(); db.refresh(item)
     return item
 
-@app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
+
+@app.get("/api/invoices")
+def list_invoices(db:Session=Depends(db_session)):
+    invoices=db.query(Invoice).order_by(Invoice.id.desc()).limit(500).all()
+    result=[]
+    for inv in invoices:
+        rows=db.query(Payment.amount).filter_by(invoice_id=inv.id).all()
+        total_paid=sum((row[0] for row in rows),Decimal("0.00"))
+        balance=max(Decimal("0.00"),inv.amount-total_paid)
+        result.append({"id":inv.id,"invoice_number":inv.invoice_number,"subscription_id":inv.subscription_id,"amount":inv.amount,"paid":total_paid,"balance":balance,"currency":inv.currency,"issue_date":inv.issue_date,"due_date":inv.due_date,"status":"paid" if balance==0 else ("partial" if total_paid>0 else "unpaid")})
+    return result
+
+@app.post("/api/invoices/{invoice_id}/payments",status_code=201)
+def record_payment(invoice_id:int,payload:PaymentIn,db:Session=Depends(db_session)):
+    invoice=db.get(Invoice,invoice_id)
+    if not invoice: raise HTTPException(404,"الفاتورة غير موجودة")
+    rows=db.query(Payment.amount).filter_by(invoice_id=invoice_id).all()
+    total_paid=sum((row[0] for row in rows),Decimal("0.00"))
+    if payload.amount > invoice.amount-total_paid: raise HTTPException(409,"قيمة الدفعة تتجاوز المبلغ المتبقي")
+    payment=Payment(invoice_id=invoice_id,**payload.model_dump())
+    db.add(payment); db.commit(); db.refresh(payment)
+    return {"id":payment.id,"invoice_id":invoice_id,"amount":payment.amount,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at}
+\n@app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
 def cancel_subscription(subscription_id:int,db:Session=Depends(db_session)):
     item=db.get(Subscription,subscription_id)
     if not item: raise HTTPException(404,"الاشتراك غير موجود")

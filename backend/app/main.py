@@ -2,6 +2,7 @@ from datetime import datetime, timezone, date
 from decimal import Decimal
 from typing import Generator
 import os
+import ipaddress
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
@@ -118,6 +119,11 @@ class PlanOut(PlanIn):
 Base.metadata.create_all(bind=engine)
 app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
 
+class NASIn(BaseModel):
+    ip_address:str=Field(min_length=3,max_length=45)
+    shortname:str=Field(min_length=2,max_length=32)
+    secret:str=Field(min_length=16,max_length=128)
+
 class RadiusCredentialIn(BaseModel):
     password:str=Field(min_length=8,max_length=128)
 
@@ -213,6 +219,46 @@ def resync_radius_subscriber(subscriber_id:int,db:Session=Depends(db_session)):
         raise HTTPException(503,"تعذر فك تشفير بيانات RADIUS؛ تحقق من مفتاح الخادم")
     _sync_radius_credential(db,subscriber,password)
     return {"subscriber_id":subscriber_id,"radius_synced":True}
+
+
+@app.get("/api/nas")
+def list_nas():
+    if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("SELECT id,nasname,shortname,type,description FROM nas ORDER BY id DESC LIMIT 200")).mappings().all()
+    return [dict(row) for row in rows]
+
+@app.post("/api/nas",status_code=201)
+def create_nas(payload:NASIn):
+    if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    try:
+        ip=str(ipaddress.ip_address(payload.ip_address.strip()))
+    except ValueError:
+        raise HTTPException(422,"يجب إدخال عنوان IPv4 أو IPv6 صحيح للجهاز")
+    with radius_engine.begin() as conn:
+        existing=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip"),{"ip":ip}).first()
+        if existing: raise HTTPException(409,"عنوان NAS مسجل مسبقاً")
+        result=conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,'RADIUS Manager Pro')"),{"ip":ip,"short":payload.shortname,"secret":payload.secret})
+        nas_id=result.lastrowid
+    return {"id":nas_id,"nasname":ip,"shortname":payload.shortname,"type":"other"}
+
+@app.get("/api/radius/sessions")
+def list_radius_sessions():
+    if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("SELECT radacctid,username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid FROM radacct WHERE acctstoptime IS NULL ORDER BY acctstarttime DESC LIMIT 500")).mappings().all()
+    return [dict(row) for row in rows]
+
+@app.get("/api/radius/health")
+def radius_health():
+    if radius_engine is None: return {"status":"not_configured"}
+    try:
+        with radius_engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            tables=conn.execute(text("SHOW TABLES LIKE 'radacct'")).first()
+        return {"status":"connected","accounting_table":bool(tables)}
+    except Exception:
+        raise HTTPException(503,"قاعدة FreeRADIUS غير متاحة")
 
 @app.get("/api/subscribers",response_model=list[SubscriberOut])
 def list_subscribers(db:Session=Depends(db_session)):

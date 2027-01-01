@@ -79,6 +79,29 @@ SQL
 
 bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
 
+install -m 750 "$APP_DIR/ops/backup.sh" /usr/local/sbin/radius-manager-pro-backup
+cat > /etc/systemd/system/radius-manager-pro-backup.service <<'EOF'
+[Unit]
+Description=RADIUS Manager Pro database backup
+After=mariadb.service
+Requires=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/radius-manager-pro-backup
+EOF
+cat > /etc/systemd/system/radius-manager-pro-backup.timer <<'EOF'
+[Unit]
+Description=Daily RADIUS Manager Pro backup
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
 cat > /etc/systemd/system/radius-manager-pro.service <<EOF
 [Unit]
 Description=RADIUS Manager Pro API
@@ -123,6 +146,7 @@ ln -sfn /etc/nginx/sites-available/radius-manager-pro /etc/nginx/sites-enabled/r
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl daemon-reload
+systemctl enable --now radius-manager-pro-backup.timer
 systemctl enable --now radius-manager-pro
 systemctl restart radius-manager-pro nginx
 

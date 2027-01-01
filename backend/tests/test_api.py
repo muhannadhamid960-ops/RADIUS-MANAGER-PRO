@@ -227,3 +227,66 @@ def test_expenses_cashbox_and_financial_net(monkeypatch):
         "category":"x","amount":0,"expense_date":"2027-01-15"
     })
     assert invalid.status_code==422
+
+def test_debts_receipts_and_daily_cash_closing(monkeypatch):
+    from datetime import date
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    today=date.today().isoformat()
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"cash-close-ci","full_name":"Cash Closing Test","phone":"07700000000"
+    })
+    assert subscriber.status_code==201
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Cash Closing CI Plan","download_mbps":10,"upload_mbps":2,
+        "validity_days":30,"price":30000
+    })
+    assert plan.status_code==201
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":today,"end_date":today
+    })
+    assert subscription.status_code==201
+    invoices=client.get("/api/invoices",headers=headers).json()
+    invoice=next(x for x in invoices if x["subscription_id"]==subscription.json()["id"])
+    payment=client.post(f"/api/invoices/{invoice['id']}/payments",headers=headers,json={
+        "amount":10000,"method":"cash","reference":"CASH-CLOSE-CI"
+    })
+    assert payment.status_code==201
+    receipt_id=payment.json()["receipt_id"]
+    receipt=client.get(f"/api/receipts/{receipt_id}",headers=headers)
+    assert receipt.status_code==200
+    assert receipt.json()["receipt_number"]==payment.json()["receipt_number"]
+    assert receipt.json()["subscriber_name"]=="Cash Closing Test"
+    debts=client.get("/api/debts",headers=headers)
+    assert debts.status_code==200
+    debt=next(x for x in debts.json() if x["invoice_id"]==invoice["id"])
+    assert float(debt["balance"])==20000
+    preview=client.get(f"/api/cashbox/preview?closing_date={today}",headers=headers)
+    assert preview.status_code==200
+    assert float(preview.json()["cash_received"])>=10000
+    expected=float(preview.json()["expected_cash"])
+    closed=client.post("/api/cashbox/close",headers=headers,json={
+        "closing_date":today,"counted_cash":expected,"note":"CI daily close"
+    })
+    assert closed.status_code==201
+    assert float(closed.json()["difference"])==0
+    duplicate=client.post("/api/cashbox/close",headers=headers,json={
+        "closing_date":today,"counted_cash":expected
+    })
+    assert duplicate.status_code==409
+    blocked_payment=client.post(f"/api/invoices/{invoice['id']}/payments",headers=headers,json={
+        "amount":1000,"method":"cash"
+    })
+    assert blocked_payment.status_code==409
+    blocked_expense=client.post("/api/expenses",headers=headers,json={
+        "category":"اختبار","amount":100,"method":"cash","expense_date":today
+    })
+    assert blocked_expense.status_code==409
+    audit=client.get("/api/audit",headers=headers).json()
+    assert any(x["action"]=="payment.received" and x["target"]==str(payment.json()["id"]) for x in audit)
+    assert any(x["action"]=="cashbox.closed" and x["target"]==today for x in audit)

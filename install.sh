@@ -91,7 +91,7 @@ install -m 750 "$APP_DIR/ops/backup.sh" /usr/local/sbin/radius-manager-pro-backu
 install -m 750 "$APP_DIR/ops/reset-admin-password.sh" /usr/local/sbin/radius-manager-pro-reset-admin
 install -m 750 "$APP_DIR/ops/update.sh" /usr/local/sbin/radius-manager-pro-update
 cat > /etc/tmpfiles.d/radius-manager-pro-update.conf <<'EOF'
-f /run/radius-manager-pro-update.request 0660 root www-data - -
+d /run/radius-manager-pro-update 0770 root www-data - -
 EOF
 cat > /etc/systemd/system/radius-manager-pro-update.service <<'EOF'
 [Unit]
@@ -108,7 +108,7 @@ cat > /etc/systemd/system/radius-manager-pro-update.path <<'EOF'
 Description=Watch for RADIUS Manager Pro update requests
 
 [Path]
-PathExists=/run/radius-manager-pro-update.request
+PathExists=/run/radius-manager-pro-update/request
 Unit=radius-manager-pro-update.service
 
 [Install]

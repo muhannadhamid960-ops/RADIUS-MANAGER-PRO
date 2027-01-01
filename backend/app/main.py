@@ -216,6 +216,15 @@ async def protect_api(request:Request,call_next):
             return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
         role=claims.get("role","viewer")
         if role!="admin":
+            # Re-check the account on every request so disabled users and changed roles
+            # lose access immediately instead of retaining an 8-hour stale JWT.
+            db=SessionLocal()
+            try:
+                staff=db.query(StaffUser).filter_by(username=claims.get("sub"),active=True).first()
+                if staff is None or staff.role!=role:
+                    return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
+            finally:
+                db.close()
             if path.startswith("/api/staff") or path.startswith("/api/audit"):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:

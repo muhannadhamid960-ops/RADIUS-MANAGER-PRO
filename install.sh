@@ -10,13 +10,12 @@ if [[ "${EUID}" -ne 0 ]]; then
   echo "يرجى تشغيل المثبت بصلاحية root: sudo bash install.sh" >&2
   exit 1
 fi
-if [[ ! -f /etc/os-release ]]; then echo "تعذر تحديد نظام التشغيل"; exit 1; fi
 . /etc/os-release
-if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubuntu"; exit 1; fi
+if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubuntu" >&2; exit 1; fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync
+apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl
 systemctl enable --now mariadb nginx
 
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +31,35 @@ python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install --upgrade pip
 "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
 
-DB_PASS="$(openssl rand -hex 24)"
+FIRST_INSTALL=0
+if [[ ! -f "$ENV_FILE" ]]; then
+  FIRST_INSTALL=1
+  DB_PASS="$(openssl rand -hex 24)"
+  ADMIN_PASS="$(openssl rand -hex 12)"
+  JWT_SECRET="$(openssl rand -hex 32)"
+  ADMIN_HASH="$("$APP_DIR/.venv/bin/python" -c 'import sys; from pwdlib import PasswordHash; print(PasswordHash.recommended().hash(sys.argv[1]))' "$ADMIN_PASS")"
+  cat > "$ENV_FILE" <<EOF
+DATABASE_URL=mysql+pymysql://$DB_USER:$DB_PASS@127.0.0.1:3306/$DB_NAME?charset=utf8mb4
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD_HASH=$ADMIN_HASH
+JWT_SECRET=$JWT_SECRET
+APP_HOST=127.0.0.1
+APP_PORT=8000
+EOF
+  chmod 600 "$ENV_FILE"
+else
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+  DB_PASS="$("$APP_DIR/.venv/bin/python" -c 'import os; from urllib.parse import urlparse; print(urlparse(os.environ["DATABASE_URL"]).password or "")')"
+  if [[ -z "${DB_PASS}" ]]; then echo "DATABASE_URL غير صالح داخل $ENV_FILE" >&2; exit 1; fi
+  if [[ -z "${ADMIN_PASSWORD_HASH:-}" || -z "${JWT_SECRET:-}" ]]; then
+    echo "إعدادات المدير أو JWT مفقودة. لا يمكن إعادة تعيينها تلقائياً بأمان." >&2
+    exit 1
+  fi
+fi
+
 mysql <<SQL
 CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$DB_PASS';
@@ -40,13 +67,6 @@ ALTER USER '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$DB_PASS';
 GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'127.0.0.1';
 FLUSH PRIVILEGES;
 SQL
-
-cat > "$ENV_FILE" <<EOF
-DATABASE_URL=mysql+pymysql://$DB_USER:$DB_PASS@127.0.0.1:3306/$DB_NAME?charset=utf8mb4
-APP_HOST=127.0.0.1
-APP_PORT=8000
-EOF
-chmod 600 "$ENV_FILE"
 
 cat > /etc/systemd/system/radius-manager-pro.service <<EOF
 [Unit]
@@ -93,8 +113,13 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl daemon-reload
 systemctl enable --now radius-manager-pro
-systemctl restart nginx
+systemctl restart radius-manager-pro nginx
 
-echo "تم تثبيت النسخة الأولية."
-echo "افتح عنوان الخادم عبر المتصفح. API محلي على 127.0.0.1:8000."
-echo "ملاحظة: لم يتم إعداد FreeRADIUS أو مصادقة المدير أو HTTPS في هذا الإصدار."
+echo "تم تثبيت أو تحديث RADIUS MANAGER PRO."
+if [[ "$FIRST_INSTALL" -eq 1 ]]; then
+  echo "بيانات دخول المدير الأولية:"
+  echo "اسم المستخدم: admin"
+  echo "كلمة المرور: $ADMIN_PASS"
+  echo "احتفظ بها في مكان آمن؛ لن تظهر مجدداً عند التحديث."
+fi
+echo "لا يزال تكامل FreeRADIUS وMikroTik وHTTPS يحتاج إلى إكمال قبل الإنتاج."

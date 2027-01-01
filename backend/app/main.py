@@ -2,10 +2,12 @@ from datetime import datetime, timezone, date
 from decimal import Decimal
 from typing import Generator
 import os
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
+from security import verify_password, issue_token, decode_token
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
 engine=create_engine(DATABASE_URL,pool_pre_ping=True,connect_args={"check_same_thread":False} if DATABASE_URL.startswith("sqlite") else {})
@@ -104,7 +106,30 @@ class PlanOut(PlanIn):
     active:bool
 
 Base.metadata.create_all(bind=engine)
-app=FastAPI(title="RADIUS Manager Pro API",version="0.2.0")
+app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
+
+class LoginIn(BaseModel):
+    username:str=Field(min_length=2,max_length=64)
+    password:str=Field(min_length=1,max_length=256)
+
+@app.post("/api/login")
+def login(payload:LoginIn):
+    expected_user=os.getenv("ADMIN_USERNAME","admin")
+    password_hash=os.getenv("ADMIN_PASSWORD_HASH","")
+    if payload.username != expected_user or not password_hash or not verify_password(payload.password,password_hash):
+        raise HTTPException(401,"اسم المستخدم أو كلمة المرور غير صحيحة")
+    return {"access_token":issue_token(payload.username),"token_type":"bearer","expires_in":28800}
+
+@app.middleware("http")
+async def protect_api(request:Request,call_next):
+    path=request.url.path
+    if path.startswith("/api/") and path not in {"/api/health","/api/login"}:
+        auth=request.headers.get("authorization","")
+        token=auth[7:] if auth.lower().startswith("bearer ") else ""
+        username=decode_token(token)
+        if not username or username != os.getenv("ADMIN_USERNAME","admin"):
+            return JSONResponse(status_code=401,content={"detail":"يلزم تسجيل الدخول للمتابعة"})
+    return await call_next(request)
 
 def db_session()->Generator[Session,None,None]:
     db=SessionLocal()
@@ -117,7 +142,7 @@ def health(db:Session=Depends(db_session)):
         db.execute(text("SELECT 1"))
     except Exception:
         raise HTTPException(503,"قاعدة البيانات غير متاحة")
-    return {"status":"ok","database":"connected","service":"radius-manager-pro","version":"0.2.0"}
+    return {"status":"ok","database":"connected","service":"radius-manager-pro","version":"0.3.0"}
 
 @app.get("/api/subscribers",response_model=list[SubscriberOut])
 def list_subscribers(db:Session=Depends(db_session)):

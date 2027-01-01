@@ -874,7 +874,7 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
 
 @app.post("/api/subscriptions/{subscription_id}/renew",response_model=SubscriptionOut,status_code=201)
 def renew_subscription(subscription_id:int,request:Request,db:Session=Depends(db_session)):
-    current=db.get(Subscription,subscription_id)
+    current=db.query(Subscription).filter_by(id=subscription_id).with_for_update().first()
     if current is None: raise HTTPException(404,"الاشتراك غير موجود")
     subscriber=db.query(Subscriber).filter_by(id=current.subscriber_id).with_for_update().first()
     if subscriber is None: raise HTTPException(404,"المشترك غير موجود")

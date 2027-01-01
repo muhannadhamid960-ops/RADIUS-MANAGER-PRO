@@ -16,14 +16,18 @@ if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubunt
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv python3-pip mariadb-server nginx
+apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync
 systemctl enable --now mariadb nginx
 
-if [[ ! -d "$APP_DIR" ]]; then
-  install -d -o root -g root "$APP_DIR"
-  cp -a . "$APP_DIR/"
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -f "$SOURCE_DIR/backend/app/main.py" || ! -f "$SOURCE_DIR/web/index.html" ]]; then
+  echo "شغّل المثبت من مجلد المشروع الذي يحتوي backend/ و web/." >&2
+  exit 1
 fi
 install -d -o root -g root "$APP_DIR"
+if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
+  rsync -a --delete --exclude ".venv/" "$SOURCE_DIR/" "$APP_DIR/"
+fi
 python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install --upgrade pip
 "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"

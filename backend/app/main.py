@@ -4,7 +4,7 @@ from typing import Generator
 import os
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey
+from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
@@ -112,8 +112,12 @@ def db_session()->Generator[Session,None,None]:
     finally: db.close()
 
 @app.get("/api/health")
-def health():
-    return {"status":"ok","service":"radius-manager-pro","version":"0.2.0"}
+def health(db:Session=Depends(db_session)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(503,"قاعدة البيانات غير متاحة")
+    return {"status":"ok","database":"connected","service":"radius-manager-pro","version":"0.2.0"}
 
 @app.get("/api/subscribers",response_model=list[SubscriberOut])
 def list_subscribers(db:Session=Depends(db_session)):

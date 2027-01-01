@@ -175,15 +175,28 @@ def test_financial_report_totals(monkeypatch):
     assert float(data["outstanding"])==15000
     assert data["by_method"][0]["method"]=="cash"
     assert client.get("/api/reports/financial?start_date=2027-02-01&end_date=2027-01-01",headers=headers).status_code==422
-    # Renewing creates a separate dated subscription and invoice without overwriting history.
-    subscriptions=client.get("/api/subscriptions",headers=headers).json()
-    active_subscription=next(x for x in subscriptions if x["status"]=="active")
-    renewed=client.post(f"/api/subscriptions/{active_subscription['id']}/renew",headers=headers)
+    # Create an isolated active subscription because earlier tests also verify cancellation.
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"renew-user-01","full_name":"Renewal Test User","phone":"000"
+    })
+    assert subscriber.status_code==201
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Renewal Test Plan","download_mbps":20,"upload_mbps":5,
+        "validity_days":30,"price":25000
+    })
+    assert plan.status_code==201
+    original=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":"2027-01-01","end_date":"2027-01-31"
+    })
+    assert original.status_code==201
+    renewed=client.post(f"/api/subscriptions/{original.json()['id']}/renew",headers=headers)
     assert renewed.status_code==201
     assert renewed.json()["start_date"]=="2027-02-01"
     assert renewed.json()["end_date"]=="2027-03-02"
-    assert renewed.json()["id"]!=active_subscription["id"]
-    assert client.get("/api/invoices",headers=headers).status_code==200
+    assert renewed.json()["id"]!=original.json()["id"]
+    invoices=client.get("/api/invoices",headers=headers).json()
+    assert any(x["subscription_id"]==renewed.json()["id"] for x in invoices)
     audit=client.get("/api/audit",headers=headers).json()
-    assert any(x["action"]=="subscription.renewed" for x in audit)
+    assert any(x["action"]=="subscription.renewed" and x["target"]==str(subscriber.json()["id"]) for x in audit)
 

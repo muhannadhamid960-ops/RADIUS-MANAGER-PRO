@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+APP_DIR="/opt/radius-manager-pro"
+ENV_FILE="/etc/radius-manager-pro.env"
+DB_NAME="radius_manager"
+DB_USER="rmp_app"
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "يرجى تشغيل المثبت بصلاحية root: sudo bash install.sh" >&2
+  exit 1
+fi
+if [[ ! -f /etc/os-release ]]; then echo "تعذر تحديد نظام التشغيل"; exit 1; fi
+. /etc/os-release
+if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubuntu"; exit 1; fi
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y python3 python3-venv python3-pip mariadb-server nginx
+systemctl enable --now mariadb nginx
+
+if [[ ! -d "$APP_DIR" ]]; then
+  install -d -o root -g root "$APP_DIR"
+  cp -a . "$APP_DIR/"
+fi
+install -d -o root -g root "$APP_DIR"
+python3 -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/pip" install --upgrade pip
+"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
+
+DB_PASS="$(openssl rand -hex 24)"
+mysql <<SQL
+CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$DB_PASS';
+ALTER USER '$DB_USER'@'127.0.0.1' IDENTIFIED BY '$DB_PASS';
+GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'127.0.0.1';
+FLUSH PRIVILEGES;
+SQL
+
+cat > "$ENV_FILE" <<EOF
+DATABASE_URL=mysql+pymysql://$DB_USER:$DB_PASS@127.0.0.1:3306/$DB_NAME?charset=utf8mb4
+APP_HOST=127.0.0.1
+APP_PORT=8000
+EOF
+chmod 600 "$ENV_FILE"
+
+cat > /etc/systemd/system/radius-manager-pro.service <<EOF
+[Unit]
+Description=RADIUS Manager Pro API
+After=network.target mariadb.service
+Requires=mariadb.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=$APP_DIR
+EnvironmentFile=$ENV_FILE
+ExecStart=$APP_DIR/.venv/bin/uvicorn app.main:app --app-dir $APP_DIR/backend --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=$APP_DIR
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chown -R root:www-data "$APP_DIR"
+chmod -R 750 "$APP_DIR"
+cat > /etc/nginx/sites-available/radius-manager-pro <<'EOF'
+server {
+    listen 80 default_server;
+    server_name _;
+    root /opt/radius-manager-pro/web;
+    index index.html;
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000/api/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location / { try_files $uri $uri/ =404; }
+}
+EOF
+ln -sfn /etc/nginx/sites-available/radius-manager-pro /etc/nginx/sites-enabled/radius-manager-pro
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl daemon-reload
+systemctl enable --now radius-manager-pro
+systemctl restart nginx
+
+echo "تم تثبيت النسخة الأولية."
+echo "افتح عنوان الخادم عبر المتصفح. API محلي على 127.0.0.1:8000."
+echo "ملاحظة: لم يتم إعداد FreeRADIUS أو مصادقة المدير أو HTTPS في هذا الإصدار."

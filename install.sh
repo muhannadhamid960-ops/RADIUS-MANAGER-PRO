@@ -27,7 +27,8 @@ systemctl enable --now mariadb nginx
 
 install -d -o root -g root "$APP_DIR"
 if [[ "$SOURCE_DIR" != "$APP_DIR" ]]; then
-  rsync -a --delete --exclude ".venv/" "$SOURCE_DIR/" "$APP_DIR/"
+  # Preserve server-local files (including operator backups) when installing from another directory.
+  rsync -a --exclude ".venv/" "$SOURCE_DIR/" "$APP_DIR/"
 fi
 python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install --upgrade pip

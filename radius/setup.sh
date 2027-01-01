@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-ENV_FILE="\${1:-/etc/radius-manager-pro.env}"
+ENV_FILE="${1:-/etc/radius-manager-pro.env}"
 if [[ ! -f "$ENV_FILE" ]]; then echo "ملف الإعدادات غير موجود: $ENV_FILE" >&2; exit 1; fi
 set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 set +a
 
-RADIUS_DB_NAME="\${RADIUS_DB_NAME:-radius}"
-RADIUS_DB_USER="\${RADIUS_DB_USER:-radius_svc}"
-if [[ -z "\${RADIUS_DB_PASSWORD:-}" ]]; then
+RADIUS_DB_NAME="${RADIUS_DB_NAME:-radius}"
+RADIUS_DB_USER="${RADIUS_DB_USER:-radius_svc}"
+if [[ -z "${RADIUS_DB_PASSWORD:-}" ]]; then
   RADIUS_DB_PASSWORD="$(openssl rand -hex 24)"
   {
     echo "RADIUS_DB_NAME=$RADIUS_DB_NAME"

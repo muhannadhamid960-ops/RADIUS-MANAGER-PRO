@@ -77,6 +77,8 @@ GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'127.0.0.1';
 FLUSH PRIVILEGES;
 SQL
 
+bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
+
 cat > /etc/systemd/system/radius-manager-pro.service <<EOF
 [Unit]
 Description=RADIUS Manager Pro API

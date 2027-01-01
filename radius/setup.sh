@@ -2,20 +2,11 @@
 set -Eeuo pipefail
 ENV_FILE="${1:-/etc/radius-manager-pro.env}"
 if [[ ! -f "$ENV_FILE" ]]; then echo "ملف الإعدادات غير موجود: $ENV_FILE" >&2; exit 1; fi
+
 set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 set +a
-
-if [[ -z "${RADIUS_DATABASE_URL:-}" ]]; then
-  RADIUS_DATABASE_URL="mysql+pymysql://$RADIUS_DB_USER:$RADIUS_DB_PASSWORD@127.0.0.1:3306/$RADIUS_DB_NAME?charset=utf8mb4"
-  echo "RADIUS_DATABASE_URL=$RADIUS_DATABASE_URL" >> "$ENV_FILE"
-fi
-if [[ -z "${RADIUS_FERNET_KEY:-}" ]]; then
-  RADIUS_FERNET_KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n')"
-  echo "RADIUS_FERNET_KEY=$RADIUS_FERNET_KEY" >> "$ENV_FILE"
-fi
-chmod 600 "$ENV_FILE"
 
 RADIUS_DB_NAME="${RADIUS_DB_NAME:-radius}"
 RADIUS_DB_USER="${RADIUS_DB_USER:-radius_svc}"
@@ -26,8 +17,16 @@ if [[ -z "${RADIUS_DB_PASSWORD:-}" ]]; then
     echo "RADIUS_DB_USER=$RADIUS_DB_USER"
     echo "RADIUS_DB_PASSWORD=$RADIUS_DB_PASSWORD"
   } >> "$ENV_FILE"
-  chmod 600 "$ENV_FILE"
 fi
+if [[ -z "${RADIUS_DATABASE_URL:-}" ]]; then
+  RADIUS_DATABASE_URL="mysql+pymysql://$RADIUS_DB_USER:$RADIUS_DB_PASSWORD@127.0.0.1:3306/$RADIUS_DB_NAME?charset=utf8mb4"
+  echo "RADIUS_DATABASE_URL=$RADIUS_DATABASE_URL" >> "$ENV_FILE"
+fi
+if [[ -z "${RADIUS_FERNET_KEY:-}" ]]; then
+  RADIUS_FERNET_KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n')"
+  echo "RADIUS_FERNET_KEY=$RADIUS_FERNET_KEY" >> "$ENV_FILE"
+fi
+chmod 600 "$ENV_FILE"
 
 mysql <<SQL
 CREATE DATABASE IF NOT EXISTS $RADIUS_DB_NAME CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -53,12 +52,12 @@ MODULE="/etc/freeradius/3.0/mods-available/sql"
 if [[ ! -f "$MODULE" ]]; then echo "ملف وحدة SQL غير موجود: $MODULE" >&2; exit 1; fi
 cp -an "$MODULE" "$MODULE.rmp-original" || true
 sed -i -E \
-  -e 's/^[[:space:]]*dialect[[:space:]]*=.*/	dialect = "mysql"/' \
-  -e 's/^[[:space:]]*server[[:space:]]*=.*/	server = "localhost"/' \
-  -e 's/^[[:space:]]*port[[:space:]]*=.*/	port = 3306/' \
-  -e 's/^[[:space:]]*login[[:space:]]*=.*/	login = "radius_svc"/' \
-  -e "s|^[[:space:]]*password[[:space:]]*=.*|	password = \"$RADIUS_DB_PASSWORD\"|" \
-  -e 's/^[[:space:]]*radius_db[[:space:]]*=.*/	radius_db = "radius"/' "$MODULE"
+  -e 's/^[[:space:]]*dialect[[:space:]]*=.*/\tdialect = "mysql"/' \
+  -e 's/^[[:space:]]*server[[:space:]]*=.*/\tserver = "localhost"/' \
+  -e 's/^[[:space:]]*port[[:space:]]*=.*/\tport = 3306/' \
+  -e "s|^[[:space:]]*login[[:space:]]*=.*|\tlogin = \"$RADIUS_DB_USER\"|" \
+  -e "s|^[[:space:]]*password[[:space:]]*=.*|\tpassword = \"$RADIUS_DB_PASSWORD\"|" \
+  -e "s|^[[:space:]]*radius_db[[:space:]]*=.*|\tradius_db = \"$RADIUS_DB_NAME\"|" "$MODULE"
 
 ln -sfn ../mods-available/sql /etc/freeradius/3.0/mods-enabled/sql
 for SITE in /etc/freeradius/3.0/sites-enabled/default /etc/freeradius/3.0/sites-enabled/inner-tunnel; do

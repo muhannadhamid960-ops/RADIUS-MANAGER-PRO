@@ -148,6 +148,8 @@ def test_staff_roles_and_audit(monkeypatch):
         "username":"blocked-user","full_name":"Blocked User","phone":""
     }).status_code==403
     assert client.get("/api/staff",headers=staff_headers).status_code==403
+    assert client.get("/api/reports/financial",headers=staff_headers).status_code==200
+    assert client.get("/api/invoices",headers=staff_headers).status_code==200
     audit=client.get("/api/audit",headers=admin_headers)
     assert audit.status_code==200
     assert any(row["action"]=="staff.created" and row["target"]=="finance01" for row in audit.json())
@@ -156,3 +158,20 @@ def test_staff_roles_and_audit(monkeypatch):
     staff_id=created.json()["id"]
     assert client.patch(f"/api/staff/{staff_id}/toggle",headers=admin_headers).status_code==200
     assert client.get("/api/subscribers",headers=staff_headers).status_code==401
+
+def test_financial_report_totals(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    response=client.get("/api/reports/financial?start_date=2027-01-01&end_date=2027-01-31",headers=headers)
+    assert response.status_code==200
+    data=response.json()
+    assert float(data["collected"])==10000
+    assert data["payment_count"]==1
+    assert float(data["invoiced"])==25000
+    assert float(data["outstanding"])==15000
+    assert data["by_method"][0]["method"]=="cash"
+    assert client.get("/api/reports/financial?start_date=2027-02-01&end_date=2027-01-01",headers=headers).status_code==422

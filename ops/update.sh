@@ -4,6 +4,7 @@ set -Eeuo pipefail
 APP_DIR="/opt/radius-manager-pro"
 LOG_FILE="/var/log/radius-manager-pro-update.log"
 exec >>"$LOG_FILE" 2>&1
+rm -f /run/radius-manager-pro-update.request
 echo "===== RMP update started: $(date -Is) ====="
 
 if [[ "${EUID}" -ne 0 ]]; then

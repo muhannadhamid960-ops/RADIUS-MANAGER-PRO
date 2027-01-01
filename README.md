@@ -23,7 +23,7 @@ sudo bash install.sh
 /radius add service=ppp,hotspot address=<RADIUS_SERVER_IP> secret=<NAS_SHARED_SECRET> authentication-port=1812 accounting-port=1813
 /ppp aaa set use-radius=yes accounting=yes interim-update=5m
 ```
-4. افتح UDP 1812 و1813 من عناوين NAS الموثوقة فقط، واختبر المصادقة والمحاسبة.
+4. فعّل استقبال رسائل الفصل على الراوتر بالأمر `/radius incoming set accept=yes port=1700`، وافتح UDP 1812 و1813 و1700 من عناوين NAS الموثوقة فقط. زر «فصل» في الجلسات يستخدم Disconnect-Message عبر radclient.
 
 MikroTik يفسر `Mikrotik-Rate-Limit` بصيغة rx/tx من منظور الراوتر: rx رفع المشترك وtx تنزيله. راجع [وثائق MikroTik الرسمية](https://help.mikrotik.com/docs/spaces/ROS/pages/328097/RADIUS).
 

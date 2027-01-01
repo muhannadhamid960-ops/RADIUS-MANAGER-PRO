@@ -3,6 +3,8 @@ from decimal import Decimal
 from typing import Generator
 import os
 import ipaddress
+import asyncio
+import shutil
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
@@ -263,6 +265,32 @@ def list_radius_sessions():
     with radius_engine.connect() as conn:
         rows=conn.execute(text("SELECT radacctid,username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid FROM radacct WHERE acctstoptime IS NULL ORDER BY acctstarttime DESC LIMIT 500")).mappings().all()
     return [dict(row) for row in rows]
+
+
+@app.post("/api/radius/disconnect/{username}")
+async def disconnect_radius_user(username:str):
+    if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    if shutil.which("radclient") is None: raise HTTPException(503,"أداة radclient غير مثبتة")
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("SELECT r.acctsessionid,r.nasipaddress,n.secret FROM radacct r LEFT JOIN nas n ON n.nasname=r.nasipaddress WHERE r.username=:u AND r.acctstoptime IS NULL"),{"u":username}).mappings().all()
+    if not rows: raise HTTPException(404,"لا توجد جلسات نشطة لهذا المشترك")
+    results=[]
+    for row in rows:
+        if not row["secret"]:
+            results.append({"nas":row["nasipaddress"],"success":False,"detail":"NAS غير مسجل أو لا يملك Shared Secret"})
+            continue
+        packet=f'User-Name = "{username}"\nAcct-Session-Id = "{row["acctsessionid"]}"\nNAS-IP-Address = {row["nasipaddress"]}\n'
+        try:
+            proc=await asyncio.create_subprocess_exec(
+                "radclient","-r","1","-t","3",f'{row["nasipaddress"]}:1700',"disconnect",row["secret"],
+                stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
+            )
+            stdout,stderr=await asyncio.wait_for(proc.communicate(packet.encode()),timeout=5)
+            ok=proc.returncode==0 and b"Disconnect-ACK" in stdout
+            results.append({"nas":row["nasipaddress"],"success":ok,"detail":(stdout+stderr).decode(errors="replace")[-500:]})
+        except Exception as exc:
+            results.append({"nas":row["nasipaddress"],"success":False,"detail":str(exc)[:300]})
+    return {"username":username,"sessions_found":len(rows),"disconnected":sum(1 for x in results if x["success"]),"results":results}
 
 @app.get("/api/radius/health")
 def radius_health():

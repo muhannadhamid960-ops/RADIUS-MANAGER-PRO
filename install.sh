@@ -15,7 +15,7 @@ if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubunt
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql
+apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql freeradius-utils
 systemctl enable --now mariadb nginx
 
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

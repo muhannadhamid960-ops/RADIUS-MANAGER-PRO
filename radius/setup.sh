@@ -52,14 +52,14 @@ MODULE="/etc/freeradius/3.0/mods-available/sql"
 if [[ ! -f "$MODULE" ]]; then echo "ملف وحدة SQL غير موجود: $MODULE" >&2; exit 1; fi
 cp -an "$MODULE" "$MODULE.rmp-original" || true
 sed -i -E \
-  -e 's/^[[:space:]]*dialect[[:space:]]*=.*/\tdialect = "mysql"/' \
-  -e 's/^[[:space:]]*server[[:space:]]*=.*/\tserver = "localhost"/' \
-  -e 's/^[[:space:]]*port[[:space:]]*=.*/\tport = 3306/' \
-  -e "s|^[[:space:]]*login[[:space:]]*=.*|\tlogin = \"$RADIUS_DB_USER\"|" \
-  -e "s|^[[:space:]]*password[[:space:]]*=.*|\tpassword = \"$RADIUS_DB_PASSWORD\"|" \
-  -e 's/^[[:space:]]*#[[:space:]]*read_clients[[:space:]]*=.*/\tread_clients = yes/' \
-  -e "s|^[[:space:]]*radius_db[[:space:]]*=.*|\tradius_db = \"$RADIUS_DB_NAME\"|" "$MODULE"
-sed -i -E 's/^[[:space:]]*driver[[:space:]]*=.*/\tdriver = "rlm_sql_mysql"/' "$MODULE"
+  -e 's/^[[:space:]]*#?[[:space:]]*dialect[[:space:]]*=.*/\tdialect = "mysql"/' \
+  -e 's/^[[:space:]]*#?[[:space:]]*server[[:space:]]*=.*/\tserver = "localhost"/' \
+  -e 's/^[[:space:]]*#?[[:space:]]*port[[:space:]]*=.*/\tport = 3306/' \
+  -e "s|^[[:space:]]*#?[[:space:]]*login[[:space:]]*=.*|\tlogin = \"$RADIUS_DB_USER\"|" \
+  -e "s|^[[:space:]]*#?[[:space:]]*password[[:space:]]*=.*|\tpassword = \"$RADIUS_DB_PASSWORD\"|" \
+  -e 's/^[[:space:]]*#?[[:space:]]*read_clients[[:space:]]*=.*/\tread_clients = yes/' \
+  -e "s|^[[:space:]]*#?[[:space:]]*radius_db[[:space:]]*=.*|\tradius_db = \"$RADIUS_DB_NAME\"|" "$MODULE"
+sed -i -E 's/^[[:space:]]*#?[[:space:]]*driver[[:space:]]*=.*/\tdriver = "rlm_sql_mysql"/' "$MODULE"
 sed -i '/^[[:space:]]*tls[[:space:]]*{/,/^[[:space:]]*}/d' "$MODULE"
 
 ln -sfn ../mods-available/sql /etc/freeradius/3.0/mods-enabled/sql

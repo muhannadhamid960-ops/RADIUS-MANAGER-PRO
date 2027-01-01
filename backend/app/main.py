@@ -598,6 +598,34 @@ def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
     return item
 
 
+@app.post("/api/subscriptions/{subscription_id}/renew",response_model=SubscriptionOut,status_code=201)
+def renew_subscription(subscription_id:int,request:Request,db:Session=Depends(db_session)):
+    current=db.get(Subscription,subscription_id)
+    if current is None: raise HTTPException(404,"الاشتراك غير موجود")
+    subscriber=db.get(Subscriber,current.subscriber_id)
+    if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    if not subscriber.active: raise HTTPException(409,"لا يمكن تجديد اشتراك لمشترك موقوف")
+    plan=db.get(Plan,current.plan_id)
+    if plan is None or not plan.active: raise HTTPException(409,"الباقة غير موجودة أو موقوفة")
+    start_date=max(date.today(),current.end_date+timedelta(days=1)) if current.status=="active" else date.today()
+    end_date=start_date+timedelta(days=plan.validity_days-1)
+    renewed=Subscription(subscriber_id=subscriber.id,plan_id=plan.id,start_date=start_date,end_date=end_date,status="active")
+    db.add(renewed)
+    db.flush()
+    invoice=Invoice(
+        subscription_id=renewed.id,
+        invoice_number=f"RMP-{datetime.now(timezone.utc):%Y%m%d}-{renewed.id:06d}",
+        amount=plan.price,currency="IQD",issue_date=start_date,due_date=start_date
+    )
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    db.add(invoice)
+    db.add(AuditEvent(actor=actor,action="subscription.renewed",target=str(subscriber.id),details=f"subscription={renewed.id};from={start_date};to={end_date};plan={plan.id}"))
+    db.commit()
+    db.refresh(renewed)
+    _resync_saved_radius_credential(db,subscriber)
+    return renewed
+
+
 @app.get("/api/reports/financial")
 def financial_report(start_date:date|None=None,end_date:date|None=None,db:Session=Depends(db_session)):
     if start_date and end_date and end_date<start_date:

@@ -395,4 +395,7 @@ def test_portal_radius_usage_is_scoped_to_authenticated_subscriber(monkeypatch):
     assert usage["upload_bytes"]==1500
     assert len(usage["active_sessions"])==1
     assert usage["active_sessions"][0]["nas_ip"]=="10.0.0.1"
+    assert usage["active_sessions"][0]["session_id"]==1
+    assert usage["active_sessions"][0]["download_bytes"]==3000
+    assert usage["active_sessions"][0]["upload_bytes"]==1500
     assert client.get("/api/radius/sessions",headers=portal_headers).status_code==403

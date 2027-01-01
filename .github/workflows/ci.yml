@@ -16,6 +16,7 @@ jobs:
       - run: python -m compileall -q backend
       - run: bash -n install.sh
       - run: bash -n radius/setup.sh
+      - run: bash -n ops/backup.sh
       - run: python -c "import re; s=open('web/index.html').read(); open('/tmp/rmp-ui.js','w').write(re.findall(r'<script>(.*?)</script>', s, re.S)[0])" && node --check /tmp/rmp-ui.js
       - run: PYTHONPATH=backend DATABASE_URL=sqlite:///./ci-test.db pytest -q
       - name: Validate FreeRADIUS SQL setup on Ubuntu

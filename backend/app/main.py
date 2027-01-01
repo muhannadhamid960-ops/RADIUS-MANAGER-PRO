@@ -200,18 +200,16 @@ async def check_system_update():
 
 @app.post("/api/system/update/apply")
 def apply_system_update():
-    helper="/usr/local/sbin/radius-manager-pro-update"
-    if not os.path.isfile(helper):
-        raise HTTPException(503,"خدمة التحديث غير مهيأة بعد. نفّذ أمر تهيئة التحديث مرة واحدة على الخادم.")
+    request_file="/run/radius-manager-pro-update.request"
     try:
-        subprocess.Popen(
-            ["sudo","-n",helper],
-            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-            start_new_session=True,close_fds=True
-        )
+        fd=os.open(request_file,os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW)
+        try:
+            os.write(fd,b"requested\\n")
+        finally:
+            os.close(fd)
     except OSError:
-        raise HTTPException(503,"تعذر بدء خدمة التحديث؛ تحقق من إعداد sudoers")
-    return {"started":True,"message":"بدأ التحديث. ستتم إعادة تشغيل الخدمة بعد اكتماله."}
+        raise HTTPException(503,"خدمة التحديث غير مهيأة بعد. نفّذ أمر تهيئة التحديث مرة واحدة على الخادم.")
+    return {"started":True,"message":"تم إرسال طلب التحديث إلى خدمة النظام. ستتم إعادة تشغيل التطبيق بعد اكتماله."}
 
 @app.get("/api/health")
 def health(db:Session=Depends(db_session)):

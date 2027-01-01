@@ -4,6 +4,7 @@ The Ubuntu installer installs the FreeRADIUS server and MySQL driver, creates a 
 
 ## Scope and remaining work
 - The standard `radcheck`, `radreply`, `radacct`, `radpostauth`, `nas` and related tables are initialized from the installed package schema.
+- `read_clients = yes` loads NAS clients from the SQL `nas` table at FreeRADIUS startup. Adding a NAS through the dashboard requests a restricted service restart so the new client is loaded.
 - Application and RADIUS SQL accounts are separate.
 - The RADIUS database password is generated at install time and stored in the root-only `/etc/radius-manager-pro.env`.
 - No NAS is automatically registered; add the actual router source IP and a unique strong shared secret before sending RADIUS packets.

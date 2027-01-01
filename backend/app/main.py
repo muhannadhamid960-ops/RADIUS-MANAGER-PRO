@@ -1,10 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 from decimal import Decimal
 from typing import Generator
 import os
 from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric
+from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
@@ -32,6 +32,31 @@ class Plan(Base):
     price:Mapped[Decimal]=mapped_column(Numeric(12,2))
     active:Mapped[bool]=mapped_column(Boolean,default=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class Subscription(Base):
+    __tablename__="subscriptions"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscriber_id:Mapped[int]=mapped_column(ForeignKey("subscribers.id"),index=True)
+    plan_id:Mapped[int]=mapped_column(ForeignKey("plans.id"),index=True)
+    start_date:Mapped[date]=mapped_column(Date)
+    end_date:Mapped[date]=mapped_column(Date)
+    status:Mapped[str]=mapped_column(String(20),default="active",index=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class SubscriptionIn(BaseModel):
+    subscriber_id:int=Field(gt=0)
+    plan_id:int=Field(gt=0)
+    start_date:date
+    end_date:date
+
+class SubscriptionOut(BaseModel):
+    model_config=ConfigDict(from_attributes=True)
+    id:int
+    subscriber_id:int
+    plan_id:int
+    start_date:date
+    end_date:date
+    status:str
 
 class SubscriberIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
@@ -94,6 +119,30 @@ def create_plan(payload:PlanIn,db:Session=Depends(db_session)):
         raise HTTPException(409,"اسم الباقة موجود مسبقاً")
     item=Plan(**payload.model_dump())
     db.add(item); db.commit(); db.refresh(item)
+    return item
+
+@app.get("/api/subscriptions",response_model=list[SubscriptionOut])
+def list_subscriptions(db:Session=Depends(db_session)):
+    return db.query(Subscription).order_by(Subscription.id.desc()).limit(500).all()
+
+@app.post("/api/subscriptions",response_model=SubscriptionOut,status_code=201)
+def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
+    subscriber=db.get(Subscriber,payload.subscriber_id)
+    if not subscriber: raise HTTPException(404,"المشترك غير موجود")
+    if not subscriber.active: raise HTTPException(409,"لا يمكن إنشاء اشتراك لمشترك موقوف")
+    plan=db.get(Plan,payload.plan_id)
+    if not plan: raise HTTPException(404,"الباقة غير موجودة")
+    if not plan.active: raise HTTPException(409,"الباقة موقوفة")
+    if payload.end_date < payload.start_date: raise HTTPException(422,"تاريخ الانتهاء يسبق تاريخ البداية")
+    item=Subscription(**payload.model_dump(),status="active")
+    db.add(item); db.commit(); db.refresh(item)
+    return item
+
+@app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
+def cancel_subscription(subscription_id:int,db:Session=Depends(db_session)):
+    item=db.get(Subscription,subscription_id)
+    if not item: raise HTTPException(404,"الاشتراك غير موجود")
+    item.status="cancelled"; db.commit(); db.refresh(item)
     return item
 
 @app.patch("/api/plans/{plan_id}/toggle",response_model=PlanOut)

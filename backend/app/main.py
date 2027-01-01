@@ -7,6 +7,8 @@ import asyncio
 import shutil
 import re
 import tempfile
+from urllib.parse import quote
+import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
@@ -62,6 +64,17 @@ class Invoice(Base):
     currency:Mapped[str]=mapped_column(String(3),default="IQD")
     issue_date:Mapped[date]=mapped_column(Date)
     due_date:Mapped[date]=mapped_column(Date)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class MikrotikRouter(Base):
+    __tablename__="mikrotik_routers"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    name:Mapped[str]=mapped_column(String(120))
+    address:Mapped[str]=mapped_column(String(255),unique=True,index=True)
+    port:Mapped[int]=mapped_column(Integer,default=443)
+    username:Mapped[str]=mapped_column(String(64))
+    encrypted_password:Mapped[str]=mapped_column(String(1024))
+    active:Mapped[bool]=mapped_column(Boolean,default=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class SubscriberCredential(Base):
@@ -122,6 +135,13 @@ class PlanOut(PlanIn):
 
 Base.metadata.create_all(bind=engine)
 app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
+
+class RouterIn(BaseModel):
+    name:str=Field(min_length=2,max_length=120)
+    address:str=Field(min_length=3,max_length=255)
+    port:int=Field(default=443,ge=1,le=65535)
+    username:str=Field(min_length=2,max_length=64)
+    password:str=Field(min_length=8,max_length=128)
 
 class NASIn(BaseModel):
     ip_address:str=Field(min_length=3,max_length=45)
@@ -239,6 +259,82 @@ def resync_radius_subscriber(subscriber_id:int,db:Session=Depends(db_session)):
     _sync_radius_credential(db,subscriber,password)
     return {"subscriber_id":subscriber_id,"radius_synced":True}
 
+
+
+def _router_credentials(router:MikrotikRouter):
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    try:
+        password=Fernet(key.encode()).decrypt(router.encrypted_password.encode()).decode()
+    except (InvalidToken,ValueError):
+        raise HTTPException(503,"تعذر فك تشفير بيانات الراوتر")
+    host=f"[{router.address}]" if ":" in router.address else router.address
+    return f"https://{host}:{router.port}",router.username,password
+
+@app.get("/api/routers")
+def list_routers(db:Session=Depends(db_session)):
+    rows=db.query(MikrotikRouter).order_by(MikrotikRouter.id.desc()).limit(100).all()
+    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active} for r in rows]
+
+@app.post("/api/routers",status_code=201)
+def create_router(payload:RouterIn,db:Session=Depends(db_session)):
+    address=payload.address.strip()
+    try:
+        address=str(ipaddress.ip_address(address))
+    except ValueError:
+        if not re.fullmatch(r"(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\\.([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",address):
+            raise HTTPException(422,"عنوان الراوتر يجب أن يكون IP أو اسم مضيف صحيح")
+    if db.query(MikrotikRouter).filter_by(address=address).first():
+        raise HTTPException(409,"هذا الراوتر مسجل مسبقاً")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    record=MikrotikRouter(name=payload.name,address=address,port=payload.port,username=payload.username,encrypted_password=Fernet(key.encode()).encrypt(payload.password.encode()).decode())
+    db.add(record); db.commit(); db.refresh(record)
+    return {"id":record.id,"name":record.name,"address":record.address,"port":record.port,"active":record.active}
+
+@app.post("/api/routers/{router_id}/probe")
+async def probe_router(router_id:int,db:Session=Depends(db_session)):
+    router=db.get(MikrotikRouter,router_id)
+    if router is None: raise HTTPException(404,"الراوتر غير موجود")
+    base,username,password=_router_credentials(router)
+    try:
+        async with httpx.AsyncClient(verify=True,timeout=5.0,auth=(username,password)) as client:
+            response=await client.get(base+"/rest/system/resource")
+        if response.status_code==401: raise HTTPException(401,"رفض الراوتر بيانات الدخول")
+        response.raise_for_status()
+        data=response.json()
+        return {"connected":True,"router":router.name,"resource":data[0] if isinstance(data,list) and data else data}
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502,f"خطأ من RouterOS REST: HTTP {exc.response.status_code}")
+    except httpx.HTTPError:
+        raise HTTPException(502,"تعذر الاتصال بالراوتر عبر HTTPS REST API")
+
+@app.get("/api/routers/{router_id}/ppp-active")
+async def router_ppp_active(router_id:int,db:Session=Depends(db_session)):
+    router=db.get(MikrotikRouter,router_id)
+    if router is None: raise HTTPException(404,"الراوتر غير موجود")
+    base,username,password=_router_credentials(router)
+    try:
+        async with httpx.AsyncClient(verify=True,timeout=5.0,auth=(username,password)) as client:
+            response=await client.get(base+"/rest/ppp/active")
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPError:
+        raise HTTPException(502,"تعذر قراءة جلسات PPP من الراوتر")
+
+@app.delete("/api/routers/{router_id}/ppp-active/{session_id}")
+async def router_disconnect_ppp(router_id:int,session_id:str,db:Session=Depends(db_session)):
+    if not re.fullmatch(r"\\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
+    router=db.get(MikrotikRouter,router_id)
+    if router is None: raise HTTPException(404,"الراوتر غير موجود")
+    base,username,password=_router_credentials(router)
+    try:
+        async with httpx.AsyncClient(verify=True,timeout=5.0,auth=(username,password)) as client:
+            response=await client.delete(base+"/rest/ppp/active/"+quote(session_id,safe="*"))
+        response.raise_for_status()
+        return {"disconnected":True,"session_id":session_id}
+    except httpx.HTTPError:
+        raise HTTPException(502,"تعذر فصل جلسة PPP من الراوتر")
 
 @app.get("/api/nas")
 def list_nas():

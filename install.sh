@@ -15,7 +15,7 @@ if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubunt
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl sudo freeradius freeradius-mysql freeradius-utils
+apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql freeradius-utils
 systemctl enable --now mariadb nginx
 
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -84,18 +84,6 @@ set +a
 "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 
 bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
-
-cat > /usr/local/sbin/rmp-reload-freeradius <<'EOF'
-#!/bin/sh
-exec /usr/bin/systemctl restart freeradius
-EOF
-chown root:www-data /usr/local/sbin/rmp-reload-freeradius
-chmod 750 /usr/local/sbin/rmp-reload-freeradius
-cat > /etc/sudoers.d/rmp-reload-freeradius <<'EOF'
-www-data ALL=(root) NOPASSWD: /usr/local/sbin/rmp-reload-freeradius
-EOF
-chmod 440 /etc/sudoers.d/rmp-reload-freeradius
-visudo -cf /etc/sudoers.d/rmp-reload-freeradius
 
 install -m 750 "$APP_DIR/ops/backup.sh" /usr/local/sbin/radius-manager-pro-backup
 install -m 750 "$APP_DIR/ops/reset-admin-password.sh" /usr/local/sbin/radius-manager-pro-reset-admin

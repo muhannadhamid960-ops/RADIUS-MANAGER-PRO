@@ -7,7 +7,6 @@ import asyncio
 import shutil
 import re
 import tempfile
-import subprocess
 from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -355,14 +354,7 @@ def create_nas(payload:NASIn):
         if existing: raise HTTPException(409,"عنوان NAS مسجل مسبقاً")
         result=conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,'RADIUS Manager Pro')"),{"ip":ip,"short":payload.shortname,"secret":payload.secret})
         nas_id=result.lastrowid
-    reloaded=False
-    if shutil.which("sudo"):
-        try:
-            reload_result=subprocess.run(["sudo","-n","/usr/local/sbin/rmp-reload-freeradius"],capture_output=True,text=True,timeout=12)
-            reloaded=reload_result.returncode==0
-        except (OSError,subprocess.TimeoutExpired):
-            reloaded=False
-    return {"id":nas_id,"nasname":ip,"shortname":payload.shortname,"type":"other","radius_reloaded":reloaded}
+    return {"id":nas_id,"nasname":ip,"shortname":payload.shortname,"type":"other","requires_radius_restart":True}
 
 @app.get("/api/radius/sessions")
 def list_radius_sessions():

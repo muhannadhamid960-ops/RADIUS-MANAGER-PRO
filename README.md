@@ -45,15 +45,20 @@ RMP_EMAIL=admin@example.com
 ```
 يجب أن يشير سجل DNS إلى الخادم وأن يكون المنفذ 80 متاحاً للتحقق من Let's Encrypt. عند توفر القيمتين يهيئ المثبت شهادة TLS ويحول HTTP إلى HTTPS. لا تستخدم لوحة الإدارة أو ترسل أسراراً عبر الإنترنت قبل تفعيل HTTPS.
 
-## تنزيل المشروع الخاص بأمان
-المستودع خاص؛ لذلك يجب أن تسجّل الدخول إلى GitHub على الخادم قبل تنزيله. الخيار المفضل هو مفتاح SSH مخصص للخادم مع Deploy Key بصلاحية القراءة فقط، ثم:
+## تنزيل المشروع وتثبيته
+
+المستودع متاح للعامة؛ يمكن تنزيله مباشرة على Ubuntu Server 24.04 أو أحدث دون إعداد Deploy Key:
+
 ```bash
-git clone git@github.com:muhannadhamid960-ops/RADIUS-MANAGER-PRO.git
+sudo apt-get update
+sudo apt-get install -y git
+git clone https://github.com/muhannadhamid960-ops/RADIUS-MANAGER-PRO.git
 cd RADIUS-MANAGER-PRO
 sudo bash ops/preflight.sh
 sudo bash install.sh
 ```
-لا تضع Personal Access Token أو كلمة مرور GitHub داخل أمر `git clone` أو سجل الأوامر. لا تجعل المستودع عاماً لمجرد تسهيل التثبيت.
+
+عند الحاجة إلى التحديث المباشر من لوحة التحكم، احتفظ بنسخة Git كاملة داخل `/opt/radius-manager-pro/.git`. لا تضع كلمات مرور أو مفاتيح وصول داخل أوامر التنزيل أو ملفات المستودع.
 
 ## ربط MikroTik
 1. على RouterOS v7 أنشئ مجموعة ومستخدماً مخصصين وثبّت شهادة TLS موثوقة لخدمة www-ssl:

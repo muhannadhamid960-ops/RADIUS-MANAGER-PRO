@@ -18,7 +18,7 @@ trap 'rm -f "$TMP"' EXIT
 curl -fsSL "$RAW/ops/update.sh" -o "$TMP"
 install -o root -g root -m 750 "$TMP" /usr/local/sbin/radius-manager-pro-update
 cat > /etc/tmpfiles.d/radius-manager-pro-update.conf <<'EOF'
-f /run/radius-manager-pro-update.request 0660 root www-data - -
+d /run/radius-manager-pro-update 0770 root www-data - -
 EOF
 cat > /etc/systemd/system/radius-manager-pro-update.service <<'EOF'
 [Unit]
@@ -35,7 +35,7 @@ cat > /etc/systemd/system/radius-manager-pro-update.path <<'EOF'
 Description=Watch for RADIUS Manager Pro update requests
 
 [Path]
-PathExists=/run/radius-manager-pro-update.request
+PathExists=/run/radius-manager-pro-update/request
 Unit=radius-manager-pro-update.service
 
 [Install]

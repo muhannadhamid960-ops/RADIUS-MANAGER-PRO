@@ -8,10 +8,13 @@ from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token
+from cryptography.fernet import Fernet, InvalidToken
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
 engine=create_engine(DATABASE_URL,pool_pre_ping=True,connect_args={"check_same_thread":False} if DATABASE_URL.startswith("sqlite") else {})
 SessionLocal=sessionmaker(bind=engine,autoflush=False,autocommit=False)
+RADIUS_DATABASE_URL=os.getenv("RADIUS_DATABASE_URL","")
+radius_engine=create_engine(RADIUS_DATABASE_URL,pool_pre_ping=True) if RADIUS_DATABASE_URL else None
 
 class Base(DeclarativeBase): pass
 
@@ -55,6 +58,13 @@ class Invoice(Base):
     issue_date:Mapped[date]=mapped_column(Date)
     due_date:Mapped[date]=mapped_column(Date)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class SubscriberCredential(Base):
+    __tablename__="subscriber_credentials"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    subscriber_id:Mapped[int]=mapped_column(ForeignKey("subscribers.id"),unique=True,index=True)
+    encrypted_password:Mapped[str]=mapped_column(String(512))
+    updated_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),onupdate=lambda:datetime.now(timezone.utc))
 
 class Payment(Base):
     __tablename__="payments"
@@ -108,6 +118,9 @@ class PlanOut(PlanIn):
 Base.metadata.create_all(bind=engine)
 app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
 
+class RadiusCredentialIn(BaseModel):
+    password:str=Field(min_length=8,max_length=128)
+
 class LoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=1,max_length=256)
@@ -143,6 +156,63 @@ def health(db:Session=Depends(db_session)):
     except Exception:
         raise HTTPException(503,"قاعدة البيانات غير متاحة")
     return {"status":"ok","database":"connected","service":"radius-manager-pro","version":"0.3.0"}
+
+
+def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:str):
+    if radius_engine is None:
+        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key:
+        raise HTTPException(503,"مفتاح تشفير بيانات RADIUS غير مهيأ")
+    active_sub=db.query(Subscription).filter(
+        Subscription.subscriber_id==subscriber.id,
+        Subscription.status=="active",
+        Subscription.start_date<=date.today(),
+        Subscription.end_date>=date.today(),
+    ).order_by(Subscription.end_date.desc()).first()
+    with radius_engine.begin() as conn:
+        conn.execute(text("DELETE FROM radcheck WHERE username=:u AND attribute IN ('Cleartext-Password','Auth-Type')"),{"u":subscriber.username})
+        conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Cleartext-Password',':=',:p)"),{"u":subscriber.username,"p":plain_password})
+        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute='Mikrotik-Rate-Limit'"),{"u":subscriber.username})
+        if not subscriber.active or active_sub is None:
+            conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Auth-Type',':=','Reject')"),{"u":subscriber.username})
+        else:
+            plan=db.get(Plan,active_sub.plan_id)
+            if plan is None or not plan.active:
+                conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Auth-Type',':=','Reject')"),{"u":subscriber.username})
+            else:
+                rate=f"{plan.upload_mbps}M/{plan.download_mbps}M"
+                conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Rate-Limit',':=',:rate)"),{"u":subscriber.username,"rate":rate})
+
+@app.post("/api/subscribers/{subscriber_id}/credentials")
+def set_radius_credentials(subscriber_id:int,payload:RadiusCredentialIn,db:Session=Depends(db_session)):
+    subscriber=db.get(Subscriber,subscriber_id)
+    if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات RADIUS غير مهيأ")
+    encrypted=Fernet(key.encode()).encrypt(payload.password.encode()).decode()
+    record=db.query(SubscriberCredential).filter_by(subscriber_id=subscriber_id).first()
+    if record is None:
+        record=SubscriberCredential(subscriber_id=subscriber_id,encrypted_password=encrypted)
+        db.add(record)
+    else:
+        record.encrypted_password=encrypted
+    db.commit()
+    _sync_radius_credential(db,subscriber,payload.password)
+    return {"subscriber_id":subscriber_id,"username":subscriber.username,"radius_synced":True}
+
+@app.post("/api/radius/sync/{subscriber_id}")
+def resync_radius_subscriber(subscriber_id:int,db:Session=Depends(db_session)):
+    subscriber=db.get(Subscriber,subscriber_id)
+    if subscriber is None: raise HTTPException(404,"المشترك غير موجود")
+    record=db.query(SubscriberCredential).filter_by(subscriber_id=subscriber_id).first()
+    if record is None: raise HTTPException(404,"لم يتم تعيين كلمة مرور RADIUS لهذا المشترك")
+    try:
+        password=Fernet(os.getenv("RADIUS_FERNET_KEY","").encode()).decrypt(record.encrypted_password.encode()).decode()
+    except (InvalidToken,ValueError):
+        raise HTTPException(503,"تعذر فك تشفير بيانات RADIUS؛ تحقق من مفتاح الخادم")
+    _sync_radius_credential(db,subscriber,password)
+    return {"subscriber_id":subscriber_id,"radius_synced":True}
 
 @app.get("/api/subscribers",response_model=list[SubscriberOut])
 def list_subscribers(db:Session=Depends(db_session)):

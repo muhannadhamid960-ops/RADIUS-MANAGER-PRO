@@ -37,9 +37,5 @@ def upgrade():
         op.create_index("ix_audit_events_created_at", "audit_events", ["created_at"])
 
 def downgrade():
-    op.drop_index("ix_audit_events_created_at", table_name="audit_events")
-    op.drop_index("ix_audit_events_action", table_name="audit_events")
-    op.drop_index("ix_audit_events_actor", table_name="audit_events")
-    op.drop_table("audit_events")
-    op.drop_index("ix_staff_users_username", table_name="staff_users")
-    op.drop_table("staff_users")
+    # Keep staff and audit records intact; production rollbacks must not erase history.
+    pass

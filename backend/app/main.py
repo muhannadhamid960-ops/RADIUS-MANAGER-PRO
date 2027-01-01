@@ -7,6 +7,7 @@ import asyncio
 import shutil
 import re
 import tempfile
+import subprocess
 from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -177,6 +178,40 @@ def db_session()->Generator[Session,None,None]:
     db=SessionLocal()
     try: yield db
     finally: db.close()
+
+@app.get("/api/system/update/check")
+async def check_system_update():
+    repo=os.getenv("RMP_GITHUB_REPOSITORY","muhannadhamid960-ops/RADIUS-MANAGER-PRO")
+    try:
+        current=subprocess.run(
+            ["git","-C","/opt/radius-manager-pro","rev-parse","HEAD"],
+            check=True,capture_output=True,text=True,timeout=5
+        ).stdout.strip()
+    except (subprocess.SubprocessError,FileNotFoundError):
+        current="unknown"
+    try:
+        async with httpx.AsyncClient(timeout=10.0,headers={"Accept":"application/vnd.github+json","User-Agent":"RADIUS-MANAGER-PRO"}) as client:
+            response=await client.get(f"https://api.github.com/repos/{repo}/commits/main")
+            response.raise_for_status()
+            latest=response.json()["sha"]
+    except (httpx.HTTPError,KeyError,ValueError):
+        raise HTTPException(502,"تعذر التحقق من مستودع GitHub حالياً")
+    return {"repository":repo,"current_version":current,"latest_version":latest,"update_available":current != "unknown" and current != latest}
+
+@app.post("/api/system/update/apply")
+def apply_system_update():
+    helper="/usr/local/sbin/radius-manager-pro-update"
+    if not os.path.isfile(helper):
+        raise HTTPException(503,"خدمة التحديث غير مهيأة بعد. نفّذ أمر تهيئة التحديث مرة واحدة على الخادم.")
+    try:
+        subprocess.Popen(
+            ["sudo","-n",helper],
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+            start_new_session=True,close_fds=True
+        )
+    except OSError:
+        raise HTTPException(503,"تعذر بدء خدمة التحديث؛ تحقق من إعداد sudoers")
+    return {"started":True,"message":"بدأ التحديث. ستتم إعادة تشغيل الخدمة بعد اكتماله."}
 
 @app.get("/api/health")
 def health(db:Session=Depends(db_session)):

@@ -15,7 +15,7 @@ if [[ "${ID}" != "ubuntu" ]]; then echo "هذا المثبت مخصص لـ Ubunt
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl
+apt-get install -y python3 python3-venv python3-pip mariadb-server nginx rsync openssl freeradius freeradius-mysql
 systemctl enable --now mariadb nginx
 
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -131,4 +131,4 @@ if [[ "$FIRST_INSTALL" -eq 1 ]]; then
   echo "كلمة المرور: $ADMIN_PASS"
   echo "احتفظ بها في مكان آمن؛ لن تظهر مجدداً عند التحديث."
 fi
-echo "لا يزال تكامل FreeRADIUS وMikroTik وHTTPS يحتاج إلى إكمال قبل الإنتاج."
+echo "FreeRADIUS SQL مُهيأ، لكن لم تُسجل أجهزة NAS أو بيانات المشتركين بعد."

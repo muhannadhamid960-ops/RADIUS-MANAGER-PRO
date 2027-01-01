@@ -1,7 +1,12 @@
-# FreeRADIUS integration status
+# FreeRADIUS SQL deployment
 
-FreeRADIUS integration is not enabled by the current installer. Do not point production NAS devices at this host yet.
+The Ubuntu installer installs the FreeRADIUS server and MySQL driver, creates a dedicated SQL database and restricted account, imports the schema shipped with the installed Ubuntu package, enables the SQL module and SQL processing in the default virtual servers, validates with `freeradius -XC`, then restarts the daemon.
 
-The next integration step is to install the Ubuntu packages `freeradius` and `freeradius-mysql`, create and secure a dedicated RADIUS SQL schema using the schema shipped by the installed package, enable the SQL module, and configure each MikroTik NAS with a unique shared secret. The application must then provision and revoke `radcheck` / `radreply` records transactionally and expose accounting data from `radacct`.
+## Scope and remaining work
+- The standard `radcheck`, `radreply`, `radacct`, `radpostauth`, `nas` and related tables are initialized from the installed package schema.
+- Application and RADIUS SQL accounts are separate.
+- The RADIUS database password is generated at install time and stored in the root-only `/etc/radius-manager-pro.env`.
+- No NAS is automatically registered; add the actual router source IP and a unique strong shared secret before sending RADIUS packets.
+- Subscriber credentials are not yet provisioned by the application. PPP/Hotspot authentication is not considered operational until provisioning and a real NAS Access-Request/Accounting test pass.
 
-Do not reuse the application database account as a FreeRADIUS account. Do not commit NAS shared secrets or subscriber passwords to Git.
+Restrict UDP 1812/1813 to trusted NAS addresses. Never expose them publicly. Never commit shared secrets or subscriber passwords to Git.

@@ -57,6 +57,7 @@ sed -i -E \
   -e 's/^[[:space:]]*port[[:space:]]*=.*/\tport = 3306/' \
   -e "s|^[[:space:]]*login[[:space:]]*=.*|\tlogin = \"$RADIUS_DB_USER\"|" \
   -e "s|^[[:space:]]*password[[:space:]]*=.*|\tpassword = \"$RADIUS_DB_PASSWORD\"|" \
+  -e 's/^[[:space:]]*#[[:space:]]*read_clients[[:space:]]*=.*/\tread_clients = yes/' \
   -e "s|^[[:space:]]*radius_db[[:space:]]*=.*|\tradius_db = \"$RADIUS_DB_NAME\"|" "$MODULE"
 
 ln -sfn ../mods-available/sql /etc/freeradius/3.0/mods-enabled/sql

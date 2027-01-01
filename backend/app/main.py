@@ -225,7 +225,7 @@ async def protect_api(request:Request,call_next):
                     return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
             finally:
                 db.close()
-            if path.startswith("/api/reports") and role!="finance":
+            if (path.startswith("/api/reports") or path.startswith("/api/invoices")) and role!="finance":
                 return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
             if path.startswith("/api/staff") or path.startswith("/api/audit"):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})

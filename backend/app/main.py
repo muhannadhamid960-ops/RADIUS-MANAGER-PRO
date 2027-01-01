@@ -176,6 +176,10 @@ class CashClosing(Base):
     created_by:Mapped[str]=mapped_column(String(64))
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class CashboxMutex(Base):
+    __tablename__="cashbox_mutex"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+
 class ExpenseIn(BaseModel):
     category:str=Field(min_length=2,max_length=80)
     description:str=Field(default="",max_length=240)
@@ -981,6 +985,8 @@ def list_expenses(db:Session=Depends(db_session)):
 @app.post("/api/expenses",status_code=201)
 def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_session)):
     actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    if payload.method=="cash":
+        _lock_cashbox(db)
     if payload.method=="cash" and db.query(CashClosing).filter_by(closing_date=payload.expense_date).first():
         raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم؛ لا يمكن إضافة مصروف نقدي بأثر رجعي")
     item=Expense(**payload.model_dump(),created_by=actor)
@@ -995,6 +1001,8 @@ def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_sessi
 def record_payment(invoice_id:int,payload:PaymentIn,request:Request,db:Session=Depends(db_session)):
     invoice=db.query(Invoice).filter_by(id=invoice_id).with_for_update().first()
     if not invoice: raise HTTPException(404,"الفاتورة غير موجودة")
+    if payload.method=="cash":
+        _lock_cashbox(db)
     rows=db.query(Payment.amount).filter_by(invoice_id=invoice_id).all()
     total_paid=sum((row[0] for row in rows),Decimal("0.00"))
     if payload.amount > invoice.amount-total_paid: raise HTTPException(409,"قيمة الدفعة تتجاوز المبلغ المتبقي")
@@ -1024,6 +1032,17 @@ def get_receipt(receipt_id:int,db:Session=Depends(db_session)):
     receipt,payment,invoice,subscription,subscriber=row
     return {"id":receipt.id,"receipt_number":receipt.receipt_number,"payment_id":payment.id,"invoice_number":invoice.invoice_number,"subscriber_name":subscriber.full_name,"username":subscriber.username,"phone":subscriber.phone,"amount":payment.amount,"currency":invoice.currency,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at,"issued_by":receipt.issued_by}
 
+def _lock_cashbox(db:Session):
+    # The single mutex row serializes cash payments, cash expenses, and daily close
+    # on MariaDB/InnoDB. The migration creates this row before application traffic.
+    mutex=db.query(CashboxMutex).filter_by(id=1).with_for_update().first()
+    if mutex is None:
+        mutex=CashboxMutex(id=1)
+        db.add(mutex)
+        db.flush()
+    return mutex
+
+
 def _cashbox_totals(db:Session,closing_date:date):
     start=datetime.combine(closing_date,datetime.min.time(),tzinfo=timezone.utc)
     end=start+timedelta(days=1)
@@ -1040,6 +1059,7 @@ def preview_cashbox(closing_date:date|None=None,db:Session=Depends(db_session)):
 
 @app.post("/api/cashbox/close",status_code=201)
 def close_cashbox(payload:CashClosingIn,request:Request,db:Session=Depends(db_session)):
+    _lock_cashbox(db)
     if payload.closing_date>date.today(): raise HTTPException(422,"لا يمكن إغلاق صندوق تاريخ مستقبلي")
     if db.query(CashClosing).filter_by(closing_date=payload.closing_date).first(): raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم مسبقاً")
     totals=_cashbox_totals(db,payload.closing_date)

@@ -154,8 +154,17 @@ def test_staff_roles_and_audit(monkeypatch):
     assert audit.status_code==200
     assert any(row["action"]=="staff.created" and row["target"]=="finance01" for row in audit.json())
 
-    # Deactivation must invalidate an already-issued access token immediately.
+    # Admin can reset a staff password without exposing the password hash or value.
     staff_id=created.json()["id"]
+    reset=client.patch(f"/api/staff/{staff_id}/password",headers=admin_headers,json={"password":"New-Finance-Password-456!"})
+    assert reset.status_code==200
+    assert reset.json()["success"] is True
+    assert client.post("/api/login",json={"username":"finance01","password":"Finance-Staff-Password-123!"}).status_code==401
+    refreshed_login=client.post("/api/login",json={"username":"finance01","password":"New-Finance-Password-456!"})
+    assert refreshed_login.status_code==200
+    assert any(row["action"]=="staff.password_reset" and row["target"]=="finance01" for row in client.get("/api/audit",headers=admin_headers).json())
+
+    # Deactivation must invalidate an already-issued access token immediately.
     assert client.patch(f"/api/staff/{staff_id}/toggle",headers=admin_headers).status_code==200
     assert client.get("/api/subscribers",headers=staff_headers).status_code==401
 

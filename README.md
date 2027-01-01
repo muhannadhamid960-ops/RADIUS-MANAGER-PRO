@@ -11,7 +11,7 @@
 - تهيئة مخططات قاعدة البيانات عبر Alembic bootstrap migration غير هدّامة.
 
 ## التثبيت
-على Ubuntu Server 22.04 أو أحدث، من مجلد المشروع الكامل:
+على Ubuntu Server 24.04 أو أحدث، من مجلد المشروع الكامل:
 ```bash
 sudo bash ops/preflight.sh
 sudo bash install.sh

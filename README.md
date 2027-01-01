@@ -1,35 +1,27 @@
 # RADIUS MANAGER PRO
 
-منصة إدارة مزودي خدمة الإنترنت (ISP) مع واجهة عربية RTL وتكامل فعلي مع FreeRADIUS وMariaDB وMikroTik RouterOS.
+نظام إدارة مزودي خدمة الإنترنت (ISP) بواجهة عربية RTL وخدمات API قابلة للتوسع.
 
-## الحالة
-- Ubuntu Server 24.04 LTS
-- Python/FastAPI backend
-- MariaDB database
-- FreeRADIUS authentication/accounting
-- MikroTik RouterOS API integration
-- Arabic RTL web dashboard
-- Nginx reverse proxy and systemd service
-- One-command installer: `sudo bash install.sh`
+## الحالة الحالية
+هذه نسخة تأسيسية مبكرة. يتضمن المستودع API أولياً لإدارة المشتركين ومخطط تثبيت Ubuntu يجهز Python وMariaDB وFreeRADIUS وNginx وخدمة systemd. المصادقة الإدارية، ربط FreeRADIUS الفعلي، إدارة الباقات والفواتير، وربط MikroTik ما زالت ضمن مراحل التطوير؛ لذلك لا تعتبر النسخة جاهزة للإنتاج.
 
-## مبادئ التنفيذ
-1. لا توجد عمليات شكلية أو بيانات تجريبية في الوظائف التشغيلية.
-2. جميع عمليات المشتركين والباقات والجلسات والفوترة تحفظ في قاعدة البيانات.
-3. لا تُحذف بيانات المستخدم عند التحديث؛ التحديثات تستخدم migrations ونسخاً احتياطية.
-4. تُحفظ الأسرار في ملف بيئة بصلاحيات مقيدة ولا تُرفع إلى Git.
-5. يجب اختبار التثبيت والتكاملات قبل إعلان الإصدار جاهزاً للإنتاج.
+## التثبيت التجريبي على Ubuntu 24.04
+بعد إضافة ملفات المشروع كاملة:
+```bash
+git clone https://github.com/muhannadhamid960-ops/RADIUS-MANAGER-PRO.git
+cd RADIUS-MANAGER-PRO
+sudo bash install.sh
+```
 
-## التثبيت
-سيتم توفير `install.sh` بعد اكتمال مكونات التطبيق واختبارها على Ubuntu 24.04.
+## التطوير المحلي
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
+uvicorn app.main:app --app-dir backend --reload
+```
 
-## الوحدات المستهدفة
-- Dashboard
-- Subscribers and service plans
-- MikroTik routers
-- RADIUS authentication and accounting
-- Active sessions
-- Invoices, payments and service status
-- Audit log, backups and system settings
+فحص الخدمة: `/api/health`.
 
-## Security
-Never commit production credentials, database passwords, RADIUS shared secrets, or router credentials.
+## الأمان
+لا تضع كلمات مرور أو مفاتيح أجهزة في Git. لا تعرض الخدمة على الإنترنت العام قبل إضافة تسجيل الدخول والصلاحيات وHTTPS وتقييد الوصول إلى لوحة الإدارة.

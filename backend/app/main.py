@@ -114,6 +114,18 @@ class Payment(Base):
     reference:Mapped[str]=mapped_column(String(120),default="")
     paid_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class Notification(Base):
+    __tablename__="notifications"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    recipient_role:Mapped[str]=mapped_column(String(20),index=True)
+    notification_type:Mapped[str]=mapped_column(String(40),index=True)
+    title:Mapped[str]=mapped_column(String(160))
+    message:Mapped[str]=mapped_column(String(500))
+    target:Mapped[str]=mapped_column(String(160),default="")
+    dedupe_key:Mapped[str]=mapped_column(String(180),unique=True,index=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
+    read_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+
 class Expense(Base):
     __tablename__="expenses"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
@@ -278,10 +290,10 @@ async def protect_api(request:Request,call_next):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:
                 allowed={
-                    "network":("/api/routers","/api/nas","/api/radius"),
-                    "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox"),
-                    "support":("/api/subscribers","/api/subscriptions"),
-                    "viewer":(),
+                    "network":("/api/routers","/api/nas","/api/radius","/api/notifications"),
+                    "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox","/api/notifications"),
+                    "support":("/api/subscribers","/api/subscriptions","/api/notifications"),
+                    "viewer":("/api/notifications",),
                 }.get(role,())
                 if not any(path==prefix or path.startswith(prefix+"/") for prefix in allowed):
                     return JSONResponse(status_code=403,content={"detail":"لا تملك صلاحية تنفيذ هذه العملية"})
@@ -320,6 +332,56 @@ def toggle_staff(staff_id:int,request:Request,db:Session=Depends(db_session)):
     db.commit()
     db.refresh(item)
     return item
+
+def _queue_notification(db:Session,role:str,kind:str,title:str,message:str,target:str,key:str):
+    if not db.query(Notification.id).filter_by(dedupe_key=key).first():
+        db.add(Notification(recipient_role=role,notification_type=kind,title=title,message=message,target=target,dedupe_key=key))
+
+def _refresh_notifications(db:Session):
+    today=date.today()
+    expiring=db.query(Subscription,Subscriber).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(Subscription.status=="active",Subscription.end_date>=today,Subscription.end_date<=today+timedelta(days=7)).all()
+    for sub,subscriber in expiring:
+        days=(sub.end_date-today).days
+        label="اليوم" if days==0 else f"خلال {days} أيام"
+        for role in ("admin","support"):
+            _queue_notification(db,role,"subscription_expiring","اقتراب انتهاء الاشتراك",f"اشتراك {subscriber.full_name} ({subscriber.username}) ينتهي {label} بتاريخ {sub.end_date}.",str(sub.id),f"subscription-expiring:{role}:{sub.id}:{sub.end_date}")
+    expired=db.query(Subscription,Subscriber).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(Subscription.status=="active",Subscription.end_date<today).all()
+    for sub,subscriber in expired:
+        for role in ("admin","support"):
+            _queue_notification(db,role,"subscription_expired","انتهاء الاشتراك",f"انتهى اشتراك {subscriber.full_name} ({subscriber.username}) بتاريخ {sub.end_date}.",str(sub.id),f"subscription-expired:{role}:{sub.id}:{sub.end_date}")
+    invoices=db.query(Invoice,Subscription,Subscriber).join(Subscription,Invoice.subscription_id==Subscription.id).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(Invoice.due_date<today).all()
+    for invoice,sub,subscriber in invoices:
+        paid=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar()
+        balance=max(Decimal("0.00"),invoice.amount-Decimal(str(paid or 0)))
+        if balance<=0: continue
+        for role in ("admin","finance"):
+            _queue_notification(db,role,"payment_overdue","فاتورة متأخرة السداد",f"الفاتورة {invoice.invoice_number} للمشترك {subscriber.full_name} متأخرة؛ المتبقي {balance} د.ع.",str(invoice.id),f"invoice-overdue:{role}:{invoice.id}:{invoice.due_date}")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+
+@app.get("/api/notifications")
+def list_notifications(request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
+    _refresh_notifications(db)
+    query=db.query(Notification)
+    if role!="admin": query=query.filter(Notification.recipient_role==role)
+    rows=query.order_by(Notification.created_at.desc(),Notification.id.desc()).limit(100).all()
+    return [{"id":x.id,"type":x.notification_type,"title":x.title,"message":x.message,"target":x.target,"created_at":x.created_at,"read":x.read_at is not None} for x in rows]
+
+@app.patch("/api/notifications/{notification_id}/read")
+def mark_notification_read(notification_id:int,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    role=claims.get("role") or ("admin" if claims.get("sub")==os.getenv("ADMIN_USERNAME","admin") else "viewer")
+    item=db.get(Notification,notification_id)
+    if not item or (role!="admin" and item.recipient_role!=role):
+        raise HTTPException(404,"التنبيه غير موجود")
+    if item.read_at is None:
+        item.read_at=datetime.now(timezone.utc)
+        db.commit()
+    return {"id":item.id,"read":True}
 
 @app.get("/api/audit")
 def list_audit(db:Session=Depends(db_session)):

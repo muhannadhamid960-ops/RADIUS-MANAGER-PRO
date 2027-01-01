@@ -5,6 +5,8 @@ import os
 import ipaddress
 import asyncio
 import shutil
+import re
+import tempfile
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
@@ -270,6 +272,7 @@ def list_radius_sessions():
 @app.post("/api/radius/disconnect/{username}")
 async def disconnect_radius_user(username:str):
     if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{2,64}",username): raise HTTPException(422,"اسم المستخدم غير صالح")
     if shutil.which("radclient") is None: raise HTTPException(503,"أداة radclient غير مثبتة")
     with radius_engine.connect() as conn:
         rows=conn.execute(text("SELECT r.acctsessionid,r.nasipaddress,n.secret FROM radacct r LEFT JOIN nas n ON n.nasname=r.nasipaddress WHERE r.username=:u AND r.acctstoptime IS NULL"),{"u":username}).mappings().all()
@@ -279,10 +282,19 @@ async def disconnect_radius_user(username:str):
         if not row["secret"]:
             results.append({"nas":row["nasipaddress"],"success":False,"detail":"NAS غير مسجل أو لا يملك Shared Secret"})
             continue
-        packet=f'User-Name = "{username}"\nAcct-Session-Id = "{row["acctsessionid"]}"\nNAS-IP-Address = {row["nasipaddress"]}\n'
+        session_id=str(row["acctsessionid"] or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",session_id):
+            results.append({"nas":row["nasipaddress"],"success":False,"detail":"Acct-Session-Id غير صالح"})
+            continue
+        packet=f'User-Name = "{username}"\nAcct-Session-Id = "{session_id}"\nNAS-IP-Address = {row["nasipaddress"]}\n'
+        secret_path=None
         try:
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",delete=False) as secret_file:
+                secret_file.write(str(row["secret"]))
+                secret_path=secret_file.name
+            os.chmod(secret_path,0o600)
             proc=await asyncio.create_subprocess_exec(
-                "radclient","-r","1","-t","3",f'{row["nasipaddress"]}:1700',"disconnect",row["secret"],
+                "radclient","-r","1","-t","3","-S",secret_path,f'{row["nasipaddress"]}:1700',"disconnect",
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
             )
             stdout,stderr=await asyncio.wait_for(proc.communicate(packet.encode()),timeout=5)
@@ -290,6 +302,8 @@ async def disconnect_radius_user(username:str):
             results.append({"nas":row["nasipaddress"],"success":ok,"detail":(stdout+stderr).decode(errors="replace")[-500:]})
         except Exception as exc:
             results.append({"nas":row["nasipaddress"],"success":False,"detail":str(exc)[:300]})
+        finally:
+            if secret_path and os.path.exists(secret_path): os.unlink(secret_path)
     return {"username":username,"sessions_found":len(rows),"disconnected":sum(1 for x in results if x["success"]),"results":results}
 
 @app.get("/api/radius/health")

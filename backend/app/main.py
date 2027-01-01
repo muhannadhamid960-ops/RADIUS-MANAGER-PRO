@@ -14,6 +14,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token, hash_password
 from cryptography.fernet import Fernet, InvalidToken
@@ -125,6 +126,27 @@ class Expense(Base):
     created_by:Mapped[str]=mapped_column(String(64))
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class PaymentReceipt(Base):
+    __tablename__="payment_receipts"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    payment_id:Mapped[int]=mapped_column(ForeignKey("payments.id"),unique=True,index=True)
+    receipt_number:Mapped[str]=mapped_column(String(40),unique=True,index=True)
+    issued_by:Mapped[str]=mapped_column(String(64))
+    issued_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class CashClosing(Base):
+    __tablename__="cash_closings"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    closing_date:Mapped[date]=mapped_column(Date,unique=True,index=True)
+    cash_received:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    cash_expenses:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    expected_cash:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    counted_cash:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    difference:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    note:Mapped[str]=mapped_column(String(300),default="")
+    created_by:Mapped[str]=mapped_column(String(64))
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
 class ExpenseIn(BaseModel):
     category:str=Field(min_length=2,max_length=80)
     description:str=Field(default="",max_length=240)
@@ -132,6 +154,11 @@ class ExpenseIn(BaseModel):
     method:str=Field(default="cash",pattern="^(cash|bank|wallet|other)$")
     reference:str=Field(default="",max_length=120)
     expense_date:date
+
+class CashClosingIn(BaseModel):
+    closing_date:date
+    counted_cash:Decimal=Field(ge=0,le=999999999)
+    note:str=Field(default="",max_length=300)
 
 class PaymentIn(BaseModel):
     amount:Decimal=Field(gt=0,le=999999999)
@@ -245,14 +272,14 @@ async def protect_api(request:Request,call_next):
                     return JSONResponse(status_code=401,content={"detail":"تم إيقاف الحساب أو تغيير صلاحياته؛ سجّل الدخول مجدداً"})
             finally:
                 db.close()
-            if (path.startswith("/api/reports") or path.startswith("/api/invoices") or path.startswith("/api/expenses")) and role!="finance":
+            if (path.startswith("/api/reports") or path.startswith("/api/invoices") or path.startswith("/api/expenses") or path.startswith("/api/debts") or path.startswith("/api/receipts") or path.startswith("/api/cashbox")) and role!="finance":
                 return JSONResponse(status_code=403,content={"detail":"التقارير المالية متاحة للمدير والمالية فقط"})
             if path.startswith("/api/staff") or path.startswith("/api/audit"):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:
                 allowed={
                     "network":("/api/routers","/api/nas","/api/radius"),
-                    "finance":("/api/invoices","/api/subscriptions","/api/expenses"),
+                    "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox"),
                     "support":("/api/subscribers","/api/subscriptions"),
                     "viewer":(),
                 }.get(role,())
@@ -703,6 +730,19 @@ def list_invoices(db:Session=Depends(db_session)):
         result.append({"id":inv.id,"invoice_number":inv.invoice_number,"subscription_id":inv.subscription_id,"amount":inv.amount,"paid":total_paid,"balance":balance,"currency":inv.currency,"issue_date":inv.issue_date,"due_date":inv.due_date,"status":"paid" if balance==0 else ("partial" if total_paid>0 else "unpaid")})
     return result
 
+@app.get("/api/debts")
+def list_debts(db:Session=Depends(db_session)):
+    invoices=db.query(Invoice,Subscription,Subscriber).join(Subscription,Invoice.subscription_id==Subscription.id).join(Subscriber,Subscription.subscriber_id==Subscriber.id).order_by(Invoice.due_date.asc(),Invoice.id.asc()).limit(1000).all()
+    today=date.today()
+    result=[]
+    for invoice,subscription,subscriber in invoices:
+        paid=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.invoice_id==invoice.id).scalar()
+        balance=max(Decimal("0.00"),invoice.amount-Decimal(str(paid or 0)))
+        if balance<=0: continue
+        overdue_days=max(0,(today-invoice.due_date).days)
+        result.append({"invoice_id":invoice.id,"invoice_number":invoice.invoice_number,"subscriber_id":subscriber.id,"subscriber_name":subscriber.full_name,"username":subscriber.username,"phone":subscriber.phone,"amount":invoice.amount,"paid":Decimal(str(paid or 0)),"balance":balance,"due_date":invoice.due_date,"overdue_days":overdue_days,"status":"overdue" if overdue_days else ("partial" if paid else "unpaid")})
+    return result
+
 @app.get("/api/expenses")
 def list_expenses(db:Session=Depends(db_session)):
     rows=db.query(Expense).order_by(Expense.expense_date.desc(),Expense.id.desc()).limit(500).all()
@@ -711,6 +751,8 @@ def list_expenses(db:Session=Depends(db_session)):
 @app.post("/api/expenses",status_code=201)
 def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_session)):
     actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    if payload.method=="cash" and db.query(CashClosing).filter_by(closing_date=payload.expense_date).first():
+        raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم؛ لا يمكن إضافة مصروف نقدي بأثر رجعي")
     item=Expense(**payload.model_dump(),created_by=actor)
     db.add(item)
     db.flush()
@@ -720,15 +762,73 @@ def create_expense(payload:ExpenseIn,request:Request,db:Session=Depends(db_sessi
     return {"id":item.id,"category":item.category,"description":item.description,"amount":item.amount,"method":item.method,"reference":item.reference,"expense_date":item.expense_date,"created_by":item.created_by,"created_at":item.created_at}
 
 @app.post("/api/invoices/{invoice_id}/payments",status_code=201)
-def record_payment(invoice_id:int,payload:PaymentIn,db:Session=Depends(db_session)):
+def record_payment(invoice_id:int,payload:PaymentIn,request:Request,db:Session=Depends(db_session)):
     invoice=db.get(Invoice,invoice_id)
     if not invoice: raise HTTPException(404,"الفاتورة غير موجودة")
     rows=db.query(Payment.amount).filter_by(invoice_id=invoice_id).all()
     total_paid=sum((row[0] for row in rows),Decimal("0.00"))
     if payload.amount > invoice.amount-total_paid: raise HTTPException(409,"قيمة الدفعة تتجاوز المبلغ المتبقي")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    today=date.today()
+    if payload.method=="cash" and db.query(CashClosing).filter_by(closing_date=today).first():
+        raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم؛ لا يمكن تسجيل دفعة نقدية جديدة")
     payment=Payment(invoice_id=invoice_id,**payload.model_dump())
-    db.add(payment); db.commit(); db.refresh(payment)
-    return {"id":payment.id,"invoice_id":invoice_id,"amount":payment.amount,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at}
+    db.add(payment)
+    db.flush()
+    receipt_number=f"RCP-{payment.paid_at.date().strftime('%Y%m%d')}-{payment.id:08d}"
+    receipt=PaymentReceipt(payment_id=payment.id,receipt_number=receipt_number,issued_by=actor)
+    db.add(receipt)
+    db.add(AuditEvent(actor=actor,action="payment.received",target=str(payment.id),details=f"invoice={invoice.invoice_number};amount={payment.amount};method={payment.method};receipt={receipt_number}"))
+    db.commit(); db.refresh(payment); db.refresh(receipt)
+    return {"id":payment.id,"invoice_id":invoice_id,"amount":payment.amount,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at,"receipt_id":receipt.id,"receipt_number":receipt.receipt_number}
+
+@app.get("/api/receipts")
+def list_receipts(db:Session=Depends(db_session)):
+    rows=db.query(PaymentReceipt,Payment,Invoice).join(Payment,PaymentReceipt.payment_id==Payment.id).join(Invoice,Payment.invoice_id==Invoice.id).order_by(PaymentReceipt.id.desc()).limit(500).all()
+    return [{"id":receipt.id,"receipt_number":receipt.receipt_number,"payment_id":payment.id,"invoice_number":invoice.invoice_number,"amount":payment.amount,"method":payment.method,"paid_at":payment.paid_at,"issued_by":receipt.issued_by} for receipt,payment,invoice in rows]
+
+@app.get("/api/receipts/{receipt_id}")
+def get_receipt(receipt_id:int,db:Session=Depends(db_session)):
+    row=db.query(PaymentReceipt,Payment,Invoice,Subscription,Subscriber).join(Payment,PaymentReceipt.payment_id==Payment.id).join(Invoice,Payment.invoice_id==Invoice.id).join(Subscription,Invoice.subscription_id==Subscription.id).join(Subscriber,Subscription.subscriber_id==Subscriber.id).filter(PaymentReceipt.id==receipt_id).first()
+    if not row: raise HTTPException(404,"إيصال القبض غير موجود")
+    receipt,payment,invoice,subscription,subscriber=row
+    return {"id":receipt.id,"receipt_number":receipt.receipt_number,"payment_id":payment.id,"invoice_number":invoice.invoice_number,"subscriber_name":subscriber.full_name,"username":subscriber.username,"phone":subscriber.phone,"amount":payment.amount,"currency":invoice.currency,"method":payment.method,"reference":payment.reference,"paid_at":payment.paid_at,"issued_by":receipt.issued_by}
+
+def _cashbox_totals(db:Session,closing_date:date):
+    start=datetime.combine(closing_date,datetime.min.time(),tzinfo=timezone.utc)
+    end=start+timedelta(days=1)
+    received=db.query(func.coalesce(func.sum(Payment.amount),0)).filter(Payment.method=="cash",Payment.paid_at>=start,Payment.paid_at<end).scalar()
+    expenses=db.query(func.coalesce(func.sum(Expense.amount),0)).filter(Expense.method=="cash",Expense.expense_date==closing_date).scalar()
+    received=Decimal(str(received or 0)); expenses=Decimal(str(expenses or 0))
+    return {"closing_date":closing_date,"cash_received":received,"cash_expenses":expenses,"expected_cash":received-expenses}
+
+@app.get("/api/cashbox/preview")
+def preview_cashbox(closing_date:date|None=None,db:Session=Depends(db_session)):
+    day=closing_date or date.today()
+    existing=db.query(CashClosing).filter_by(closing_date=day).first()
+    return {**_cashbox_totals(db,day),"closed":existing is not None,"closing":({"id":existing.id,"counted_cash":existing.counted_cash,"difference":existing.difference,"created_by":existing.created_by,"created_at":existing.created_at} if existing else None)}
+
+@app.post("/api/cashbox/close",status_code=201)
+def close_cashbox(payload:CashClosingIn,request:Request,db:Session=Depends(db_session)):
+    if payload.closing_date>date.today(): raise HTTPException(422,"لا يمكن إغلاق صندوق تاريخ مستقبلي")
+    if db.query(CashClosing).filter_by(closing_date=payload.closing_date).first(): raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم مسبقاً")
+    totals=_cashbox_totals(db,payload.closing_date)
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    item=CashClosing(closing_date=payload.closing_date,cash_received=totals["cash_received"],cash_expenses=totals["cash_expenses"],expected_cash=totals["expected_cash"],counted_cash=payload.counted_cash,difference=payload.counted_cash-totals["expected_cash"],note=payload.note,created_by=actor)
+    db.add(item)
+    db.add(AuditEvent(actor=actor,action="cashbox.closed",target=payload.closing_date.isoformat(),details=f"expected={item.expected_cash};counted={item.counted_cash};difference={item.difference}"))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"تم إغلاق الصندوق لهذا اليوم بواسطة مستخدم آخر")
+    db.refresh(item)
+    return {"id":item.id,"closing_date":item.closing_date,"cash_received":item.cash_received,"cash_expenses":item.cash_expenses,"expected_cash":item.expected_cash,"counted_cash":item.counted_cash,"difference":item.difference,"note":item.note,"created_by":item.created_by,"created_at":item.created_at}
+
+@app.get("/api/cashbox/closings")
+def list_cashbox_closings(db:Session=Depends(db_session)):
+    rows=db.query(CashClosing).order_by(CashClosing.closing_date.desc()).limit(180).all()
+    return [{"id":x.id,"closing_date":x.closing_date,"cash_received":x.cash_received,"cash_expenses":x.cash_expenses,"expected_cash":x.expected_cash,"counted_cash":x.counted_cash,"difference":x.difference,"note":x.note,"created_by":x.created_by,"created_at":x.created_at} for x in rows]
 
 @app.patch("/api/subscriptions/{subscription_id}/cancel",response_model=SubscriptionOut)
 def cancel_subscription(subscription_id:int,db:Session=Depends(db_session)):

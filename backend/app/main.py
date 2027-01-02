@@ -843,8 +843,6 @@ def list_vpn_profiles(db:Session=Depends(db_session)):
 def create_vpn_profile(payload:VPNProfileIn,request:Request,db:Session=Depends(db_session)):
     router=db.get(MikrotikRouter,payload.router_id)
     if router is None: raise HTTPException(404,"جهاز MikroTik المحدد غير موجود")
-    if payload.protocol=="wireguard" and not payload.server_public_key.strip():
-        raise HTTPException(422,"مفتاح WireGuard العام للخادم مطلوب")
     if payload.protocol in {"l2tp","sstp"} and (not payload.username.strip() or len(payload.password)<8):
         raise HTTPException(422,"اسم المستخدم وكلمة المرور مطلوبان لبروتوكول VPN المحدد")
     if payload.protocol=="l2tp" and len(payload.ipsec_secret)<8:
@@ -874,6 +872,8 @@ def vpn_routeros_script(profile_id:int,db:Session=Depends(db_session)):
         return '"' + str(value).replace("\\","\\\\").replace('"','\\"') + '"'
     iface="rmp-"+item.protocol+"-"+str(item.id)
     if item.protocol=="wireguard":
+        if not item.server_public_key:
+            raise HTTPException(422,"ولّد إعداد خادم WireGuard أولاً حتى يتم إنشاء مفتاح الخادم")
         if not item.interface_address:
             raise HTTPException(422,"أدخل عنوان IP للواجهة مثل 10.200.0.2/24 قبل توليد الأوامر")
         script=f"/interface wireguard add name={q(iface)} comment={q('RADIUS Manager Pro VPN')}\n/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.allowed_addresses or '0.0.0.0/0')} persistent-keepalive=25\n/ip address add address={q(item.interface_address)} interface={q(iface)}\n/interface wireguard print detail where name={q(iface)}"
@@ -887,6 +887,9 @@ def vpn_routeros_script(profile_id:int,db:Session=Depends(db_session)):
 
 @app.get("/api/vpn/profiles/{profile_id}/server-config")
 def vpn_server_config(profile_id:int,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network"}:
+        raise HTTPException(403,"توليد إعدادات الخادم متاح للمدير وفريق الشبكة فقط")
     item=db.get(VPNProfile,profile_id)
     if item is None: raise HTTPException(404,"ملف VPN غير موجود")
     key=os.getenv("RADIUS_FERNET_KEY","")

@@ -32,7 +32,7 @@ def handle(conn):
     except (UnicodeDecodeError, json.JSONDecodeError):
         respond(conn, {"success": False, "error": "Invalid request"})
         return
-    if not isinstance(request, dict) or set(request) != {"action", "router_id", "vpn_ip", "server_ip", "api_port", "winbox_port"}:
+    if not isinstance(request, dict) or set(request) != {"action", "router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}:
         respond(conn, {"success": False, "error": "Unsupported request fields"})
         return
     action = request.get("action")

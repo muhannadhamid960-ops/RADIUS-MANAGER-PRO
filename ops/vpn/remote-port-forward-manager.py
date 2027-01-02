@@ -142,13 +142,19 @@ def change(action, data):
         return {"active": bool(present) and all(present), "rules_present": sum(present), "rules_expected": len(present)}
     rid = str(validate(data)[0])
     if action == "activate":
-        install_rules(planned)
-        entries = [item for item in load_state() if str(item.get("router_id")) != rid]
-        entries.append(data)
+        entries = load_state()
+        previous = next((item for item in entries if str(item.get("router_id")) == rid), None)
+        if previous is not None:
+            remove_rules(rules(previous))
         try:
-            save_state(entries)
+            install_rules(planned)
+            updated = [item for item in entries if str(item.get("router_id")) != rid]
+            updated.append(data)
+            save_state(updated)
         except Exception:
             remove_rules(planned)
+            if previous is not None:
+                install_rules(rules(previous))
             raise
         return {"active": True, "rules_expected": len(planned)}
     removed = remove_rules(planned)

@@ -1565,7 +1565,8 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
                 if "l2tp" in active_protocols:
                     raise HTTPException(409,"أوقف خادم L2TP أولاً قبل إيقاف IPsec")
         except HTTPException: raise
-        except (OSError,ValueError,json.JSONDecodeError): pass
+        except (OSError,ValueError,json.JSONDecodeError):
+            raise HTTPException(503,"تعذر التحقق من حالة خادم VPN؛ لم يتم إيقاف IPsec")
     db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.ipsec."+action,
         target="l2tp",details="strongSwan service action requested"))
     db.commit()

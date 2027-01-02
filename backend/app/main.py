@@ -993,7 +993,7 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
         ips=sorted({x.tunnel_ip for x in ppp_clients})
         bind_values={f"ip{i}":ip for i,ip in enumerate(ips)}
         placeholders=",".join(":"+name for name in bind_values)
-        sql=text("SELECT username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctinputoctets,acctoutputoctets,acctsessiontime FROM radacct WHERE acctstoptime IS NULL AND (framedipaddress IN ("+placeholders+") OR nasipaddress IN ("+placeholders+"))")
+        sql=text("SELECT username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctinputoctets,acctoutputoctets,acctinputgigawords,acctoutputgigawords,acctsessiontime FROM radacct WHERE acctstoptime IS NULL AND (framedipaddress IN ("+placeholders+") OR nasipaddress IN ("+placeholders+"))")
         try:
             with radius_engine.connect() as conn:
                 rows=conn.execute(sql,bind_values).mappings().all()
@@ -1024,8 +1024,8 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
             data["active_sessions"]=len(sessions)
             data["tunnel_state"]="online" if sessions else ("offline" if radius_engine is not None else "unknown")
             if sessions:
-                data["rx_bytes"]=sum(int(row.get("acctinputoctets") or 0) for row in sessions)
-                data["tx_bytes"]=sum(int(row.get("acctoutputoctets") or 0) for row in sessions)
+                data["rx_bytes"]=sum((int(row.get("acctinputgigawords") or 0)<<32)+int(row.get("acctinputoctets") or 0) for row in sessions)
+                data["tx_bytes"]=sum((int(row.get("acctoutputgigawords") or 0)<<32)+int(row.get("acctoutputoctets") or 0) for row in sessions)
                 activity=[row.get("acctupdatetime") or row.get("acctstarttime") for row in sessions]
                 activity=[x for x in activity if x is not None]
                 data["last_activity"]=max(activity).isoformat() if activity else None

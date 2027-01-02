@@ -659,6 +659,10 @@ def test_wireguard_server_config_preview_redacts_private_key(monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
     monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
     monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+    import app.main as api
+    with api.SessionLocal() as cleanup_db:
+        cleanup_db.query(api.VPNServerSetting).filter_by(protocol="wireguard").delete()
+        cleanup_db.commit()
     login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
     headers={"Authorization":"Bearer "+login.json()["access_token"]}
     saved=client.put("/api/vpn/server-settings/wireguard",headers=headers,json={

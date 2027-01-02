@@ -105,7 +105,7 @@ def handle_ipsec(action):
                     "leftprotoport=17/1701", "rightprotoport=17/1701", "auto=add")
         if any(token not in config for token in required) or "\r" in config:
             raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
-        if not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"') or "\n" in secrets or "\r" in secrets:
+        if not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"') or "\n" in secrets.rstrip("\n") or "\r" in secrets:
             raise ValueError("ملف أسرار IPsec غير صالح.")
         atomic_secret_file(Path("/etc/ipsec.conf"), config)
         atomic_secret_file(Path("/etc/ipsec.secrets"), secrets)

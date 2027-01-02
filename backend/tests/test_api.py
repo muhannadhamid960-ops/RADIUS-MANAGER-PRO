@@ -522,3 +522,62 @@ def test_subscriber_portal_login_is_throttled(monkeypatch):
         "username":"portal-throttle-user","password":"Wrong-Password-123!"
     })
     assert blocked.status_code==429
+
+
+def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
+    from app.security import _password_hash
+    from cryptography.fernet import Fernet
+    import app.main as api
+
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", _password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET", "ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY", Fernet.generate_key().decode())
+    login = client.post("/api/login", json={
+        "username": "admin", "password": "Test-Admin-Password-123!"
+    })
+    assert login.status_code == 200
+    headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+
+    router = client.post("/api/routers", headers=headers, json={
+        "name": "VPN Client Router", "address": "vpn-client-router.example.test",
+        "port": 443, "username": "rmp-api", "password": "Router-Secret-123!"
+    })
+    assert router.status_code == 201
+
+    payload = {
+        "router_id": router.json()["id"], "name": "Branch L2TP",
+        "protocol": "l2tp", "client_type": "managed_nas",
+        "tunnel_ip": "10.252.0.10", "endpoint": "vpn.example.test",
+        "endpoint_port": 1701, "username": "branch-l2tp",
+        "password": "Long-VPN-Password-123!",
+        "ipsec_secret": "Long-IPsec-Secret-123!"
+    }
+    created = client.post("/api/vpn/clients", headers=headers, json=payload)
+    assert created.status_code == 201
+    assert created.json()["client_type"] == "managed_nas"
+    listed = client.get("/api/vpn/clients?protocol=l2tp", headers=headers)
+    assert listed.status_code == 200
+    assert listed.json()[0]["tunnel_ip"] == "10.252.0.10"
+    assert "encrypted_credentials" not in listed.text
+
+    script = client.get(
+        f"/api/vpn/clients/{created.json()['id']}/routeros-script",
+        headers=headers
+    )
+    assert script.status_code == 200
+    assert "l2tp-client" in script.json()["routeros_script"]
+    assert "Long-VPN-Password-123!" in script.json()["routeros_script"]
+
+    duplicate = client.post("/api/vpn/clients", headers=headers, json=payload)
+    assert duplicate.status_code == 409
+
+    monitor_payload = {
+        **payload, "name": "Monitor SSTP", "protocol": "sstp",
+        "client_type": "monitor_only", "tunnel_ip": "10.253.0.10",
+        "endpoint_port": 443, "username": "monitor-sstp",
+        "password": "Long-SSTP-Password-123!", "ipsec_secret": ""
+    }
+    monitor = client.post("/api/vpn/clients", headers=headers, json=monitor_payload)
+    assert monitor.status_code == 201
+    assert monitor.json()["client_type"] == "monitor_only"

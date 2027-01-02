@@ -629,7 +629,8 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
         "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
         "server_interface":"10.202.0.1/24","client_pool":"10.202.0.0/24",
         "dns_servers":"9.9.9.9","mtu":1400,"domain":"vpn.example.test",
-        "certificate_path":"/etc/letsencrypt/live/vpn.example.test/fullchain.pem"
+        "certificate_path":"/etc/letsencrypt/live/vpn.example.test/fullchain.pem",
+        "certificate_key_path":"/etc/letsencrypt/live/vpn.example.test/privkey.pem"
     })
     assert sstp.status_code==200
     assert client.get("/api/vpn/server-settings/sstp",headers=headers).json()["domain"]=="vpn.example.test"

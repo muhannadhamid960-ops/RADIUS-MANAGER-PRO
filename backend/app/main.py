@@ -2743,7 +2743,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     return {"success":True,"active":router.remote_forward_active,
         "remote_api_address":settings.endpoint+":"+str(router.remote_api_port),
         "remote_winbox_address":settings.endpoint+":"+str(router.remote_winbox_port),
-        "manager":result,"message":"تم تحديث قواعد الوصول البعيد."}
+        "manager":result,"message":"تم تحديث قواعد DNAT/SNAT على Ubuntu. يلزم التأكد من سماح AWS Security Group وNetwork ACL للمنافذ الخارجية؛ لم يتم تعديلهما تلقائياً."}
 
 
 

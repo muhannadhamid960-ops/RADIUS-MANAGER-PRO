@@ -1035,6 +1035,7 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
             pass
     ppp_clients=[x for x in clients if x.protocol in {"l2tp","sstp"} or x.client_type=="managed_nas"]
     active_sessions={}
+    radius_query_available=radius_engine is not None
     if ppp_clients and radius_engine is not None:
         ips=sorted({x.tunnel_ip for x in ppp_clients})
         bind_values={f"ip{i}":ip for i,ip in enumerate(ips)}
@@ -1056,6 +1057,7 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                     active_sessions.setdefault(item.id,[]).append(row)
         except Exception:
             active_sessions={}
+            radius_query_available=False
     session_usernames=sorted({str(row.get("username") or "") for rows in active_sessions.values() for row in rows if row.get("username")})
     subscriber_by_username={item.username:item for item in db.query(Subscriber).filter(Subscriber.username.in_(session_usernames)).all()} if session_usernames else {}
     now=int(datetime.now(timezone.utc).timestamp())
@@ -1076,7 +1078,7 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
         else:
             sessions=active_sessions.get(item.id,[])
             data["active_sessions"]=len(sessions)
-            data["tunnel_state"]="online" if sessions else ("offline" if radius_engine is not None else "unknown")
+            data["tunnel_state"]="online" if sessions else ("offline" if radius_query_available else "unknown")
             if sessions:
                 data["rx_bytes"]=sum((int(row.get("acctinputgigawords") or 0)<<32)+int(row.get("acctinputoctets") or 0) for row in sessions)
                 data["tx_bytes"]=sum((int(row.get("acctoutputgigawords") or 0)<<32)+int(row.get("acctoutputoctets") or 0) for row in sessions)
@@ -1103,7 +1105,7 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                 data["sessions"]=[]
         result.append(data)
     return {"items":result,"wireguard_available":wg_available,
-            "radius_available":radius_engine is not None,
+            "radius_available":radius_query_available,
             "checked_at":datetime.now(timezone.utc).isoformat()}
 
 @app.post("/api/vpn/clients",status_code=201)

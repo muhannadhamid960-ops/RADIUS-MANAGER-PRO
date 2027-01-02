@@ -1023,7 +1023,8 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                 rows=conn.execute(sql,bind_values).mappings().all()
             for row in rows:
                 for item in ppp_clients:
-                    matched=(item.protocol in {"l2tp","sstp"} and str(row.get("framedipaddress") or "")==item.tunnel_ip) or (item.client_type=="managed_nas" and str(row.get("nasipaddress") or "")==item.tunnel_ip)
+                    # The VPN peer itself is recorded as Framed-IP-Address; downstream NAS sessions use NAS-IP-Address.
+                    matched=(str(row.get("framedipaddress") or "")==item.tunnel_ip) or (str(row.get("nasipaddress") or "")==item.tunnel_ip)
                     if matched:
                         active_sessions.setdefault(item.id,[]).append(row)
         except Exception:

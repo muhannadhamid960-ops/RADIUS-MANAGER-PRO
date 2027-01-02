@@ -25,6 +25,7 @@ from .security import verify_password, issue_token, decode_token, hash_password
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives import serialization
+from .vpn_provisioning import VpnProvisioningService
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
 engine=create_engine(DATABASE_URL,pool_pre_ping=True,connect_args={"check_same_thread":False} if DATABASE_URL.startswith("sqlite") else {})
@@ -335,6 +336,11 @@ class RouterIn(BaseModel):
     port:int=Field(default=443,ge=1,le=65535)
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=8,max_length=128)
+
+class RemoteVPNProvisionIn(BaseModel):
+    protocol:str=Field(pattern="^(wireguard|sstp)$")
+    client_type:str=Field(default="managed_nas",pattern="^(managed_nas|monitor_only)$")
+
 
 class VPNProfileIn(BaseModel):
     router_id:int=Field(gt=0)
@@ -2423,3 +2429,115 @@ def toggle_plan(plan_id:int,db:Session=Depends(db_session)):
     for subscriber in subscribers:
         _resync_saved_radius_credential(db,subscriber)
     return item
+
+
+@app.post("/api/routers/{router_id}/remote-vpn/provision",status_code=201)
+def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    router=db.get(MikrotikRouter,router_id)
+    if router is None or not router.active:
+        raise HTTPException(404,"جهاز MikroTik غير موجود أو موقوف")
+    if router.vpn_protocol or db.query(VPNClient.id).filter_by(router_id=router_id).first():
+        raise HTTPException(409,"هذا الراوتر لديه إعداد VPN مسبق؛ احذف الربط القديم أولاً")
+    settings=db.query(VPNServerSetting).filter_by(protocol=payload.protocol).first()
+    if settings is None:
+        raise HTTPException(409,"احفظ إعدادات خادم البروتوكول أولاً")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key:
+        raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    if payload.client_type=="managed_nas" and radius_engine is None:
+        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    try:
+        service=VpnProvisioningService(db,MikrotikRouter,key)
+        vpn_ip=service.allocate_ip()
+        pool=ipaddress.ip_network(settings.client_pool,strict=False)
+        if ipaddress.ip_address(vpn_ip) not in pool:
+            raise HTTPException(409,"مجال العملاء في إعدادات الخادم لا يتضمن مجال التخصيص 10.99.0.0/16")
+        api_port,winbox_port=service.allocate_ports()
+        server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
+        endpoint=_validate_vpn_endpoint(settings.endpoint)
+        credentials={}
+        client_public=""
+        if payload.protocol=="wireguard":
+            private_key,client_public=service.generate_wireguard_keys()
+            credentials["client_private_key"]=private_key
+        else:
+            credentials["username"]="rmp-"+str(router.id)
+            credentials["password"]=service.generate_password(40)
+        radius_secret=os.urandom(32).hex() if payload.client_type=="managed_nas" else ""
+        if radius_secret:
+            credentials["radius_secret"]=radius_secret
+        encrypted=Fernet(key.encode()).encrypt(json.dumps(credentials).encode()).decode()
+        vpn_client=VPNClient(router_id=router.id,name=router.name,protocol=payload.protocol,
+            client_type=payload.client_type,tunnel_ip=vpn_ip,endpoint=endpoint,
+            endpoint_port=settings.listen_port,server_public_key=settings.public_key if payload.protocol=="wireguard" else "",
+            client_public_key=client_public,encrypted_credentials=encrypted,status="pending")
+        router.vpn_protocol=payload.protocol
+        router.vpn_ip=vpn_ip
+        router.wg_public_key=client_public if payload.protocol=="wireguard" else ""
+        router.encrypted_wg_private_key=service.encrypt(credentials.get("client_private_key","")) if payload.protocol=="wireguard" else ""
+        router.vpn_username=credentials.get("username","")
+        router.encrypted_vpn_password=service.encrypt(credentials.get("password","")) if payload.protocol=="sstp" else ""
+        router.remote_api_port=api_port
+        router.remote_winbox_port=winbox_port
+        router.connection_status="pending"
+        db.add(vpn_client)
+        db.flush()
+        if payload.client_type=="managed_nas":
+            with radius_engine.begin() as conn:
+                exists=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip LIMIT 1"),{"ip":vpn_ip}).first()
+                if exists:
+                    raise HTTPException(409,"عنوان VPN مسجل مسبقاً في FreeRADIUS")
+                conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),
+                    {"ip":vpn_ip,"short":"rmp-router-"+str(router.id),"secret":radius_secret,"description":"RMP VPN Client "+str(vpn_client.id)})
+        db.add(AuditEvent(actor=claims.get("sub","admin"),action="router.remote_vpn_provisioned",
+            target=router.name,details=f"protocol={payload.protocol};vpn_ip={vpn_ip};api_port={api_port};winbox_port={winbox_port}"))
+        db.commit()
+        db.refresh(vpn_client)
+        iface="rmp-"+payload.protocol+"-"+str(vpn_client.id)
+        def q(value):
+            return '"'+str(value).replace("\\","\\\\").replace('"','\\"')+'"'
+        if payload.protocol=="wireguard":
+            script=(f"/interface wireguard remove [find name={q(iface)}]\n"
+                f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\n"
+                f"/ip address remove [find interface={q(iface)}]\n/ip address add address={q(vpn_ip+'/32')} interface={q(iface)}\n"
+                f"/interface wireguard peers remove [find interface={q(iface)}]\n/interface wireguard peers add interface={q(iface)} public-key={q(settings.public_key)} endpoint-address={q(endpoint)} endpoint-port={settings.listen_port} allowed-address={q(server_ip+'/32')} persistent-keepalive=25")
+        else:
+            script=(f"/interface sstp-client remove [find name={q(iface)}]\n"
+                f"/interface sstp-client add name={q(iface)} connect-to={q(endpoint)} port={settings.listen_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no")
+        script+=("\n/ip service set api address=10.99.0.1/32 disabled=no"
+                 "\n/ip service set winbox address=10.99.0.1/32 disabled=no"
+                 "\n/ip firewall filter add chain=input src-address=10.99.0.1 protocol=tcp dst-port=8728,8291 action=accept comment=RMP-VPN-MGMT"
+                 "\n/ip firewall filter add chain=input protocol=tcp dst-port=8728,8291 action=drop comment=RMP-DENY-WAN-MGMT")
+        if payload.client_type=="managed_nas":
+            script+=("\n/radius remove [find comment="+q("RADIUS MANAGER PRO VPN "+str(vpn_client.id))+"]"
+                "\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+" service=ppp,hotspot src-address="+q(vpn_ip)+" timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(vpn_client.id))+
+                "\n/radius incoming set accept=yes port="+str(_radius_coa_port())+
+                "\n/ppp aaa set use-radius=yes accounting=yes interim-update=5m"+
+                "\n/ip hotspot profile set [find] use-radius=yes")
+        return {"router_id":router.id,"vpn_client_id":vpn_client.id,"protocol":payload.protocol,
+            "vpn_ip":vpn_ip,"remote_api_port":api_port,"remote_winbox_port":winbox_port,
+            "connection_status":"pending","routeros_script":script,"one_line_command":script.replace("\n",";"),
+            "server_peer_status":"pending","message":"تم إنشاء بيانات الربط وتوليد الأمر. يجب تطبيق Peer على الخادم قبل تشغيل الأمر على MikroTik."}
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"تعارض في تخصيص عنوان VPN أو أحد المنافذ؛ أعد المحاولة")
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(503,"تعذر إكمال تجهيز VPN؛ لم يتم اعتماد الربط في قاعدة البيانات") from exc
+
+
+@app.get("/api/routers/{router_id}/remote-vpn")
+def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    router=db.get(MikrotikRouter,router_id)
+    if router is None:
+        raise HTTPException(404,"الراوتر غير موجود")
+    return {"router_id":router.id,"vpn_protocol":router.vpn_protocol,"vpn_ip":router.vpn_ip,
+        "remote_api_port":router.remote_api_port,"remote_winbox_port":router.remote_winbox_port,
+        "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
+
+

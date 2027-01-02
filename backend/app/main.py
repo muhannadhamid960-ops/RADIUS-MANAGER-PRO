@@ -385,8 +385,8 @@ class VPNClientIn(BaseModel):
     endpoint_port:int=Field(ge=1,le=65535)
     server_public_key:str=Field(default="",max_length=128)
     username:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.@-]{2,64}$")
-    password:str=Field(default="",max_length=128)
-    ipsec_secret:str=Field(default="",max_length=128)
+    password:str=Field(default="",max_length=128,pattern=r"^[^\x00-\x1f\x7f]*$")
+    ipsec_secret:str=Field(default="",max_length=128,pattern=r"^[^\x00-\x1f\x7f]*$")
 
 class VPNServerSettingIn(BaseModel):
     protocol:str=Field(pattern="^(wireguard|l2tp|sstp)$")

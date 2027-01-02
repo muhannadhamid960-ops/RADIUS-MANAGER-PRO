@@ -765,6 +765,12 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
         "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"Long-IPsec-Secret-123!"
     })
     assert l2tp.status_code==200
+    invalid_l2tp_secret=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
+        "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
+        "server_interface":"10.201.0.1/24","client_pool":"10.201.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"valid-secret-123!\\n/ip service enable api"
+    })
+    assert invalid_l2tp_secret.status_code==422
     secret=api.SessionLocal().query(api.VPNServerSetting).filter_by(protocol="l2tp").one().encrypted_secret
     assert secret != "Long-IPsec-Secret-123!"
     assert Fernet(fernet_key.encode()).decrypt(secret.encode()).decode()=="Long-IPsec-Secret-123!"

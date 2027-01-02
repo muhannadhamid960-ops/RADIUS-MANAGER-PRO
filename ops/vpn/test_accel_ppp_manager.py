@@ -44,19 +44,37 @@ class AccelManagerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "0600"):
                 module.validate_config()
 
+    def valid_ipsec_config(self):
+        return """config setup
+    uniqueids=no
+
+conn rmp-l2tp
+    keyexchange=ikev1
+    authby=secret
+    type=transport
+    left=%defaultroute
+    leftprotoport=17/1701
+    right=%any
+    rightprotoport=17/1701
+    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!
+    esp=aes256-sha256,aes128-sha256!
+    dpddelay=30s
+    dpdtimeout=120s
+    dpdaction=clear
+    rekey=no
+    auto=add
+"""
+
     def test_accepts_strong_l2tp_ipsec_payload(self):
-        config = "config setup\n    uniqueids=no\nconn rmp-l2tp\n    keyexchange=ikev1\n    authby=secret\n    type=transport\n    leftprotoport=17/1701\n    rightprotoport=17/1701\n    auto=add\n"
-        self.assertTrue(module.validate_ipsec_payload(config, ': PSK "long-safe-secret-123"\n'))
+        self.assertTrue(module.validate_ipsec_payload(self.valid_ipsec_config(), ': PSK "long-safe-secret-123"\\n'))
 
     def test_rejects_ipsec_config_injection(self):
-        config = "conn rmp-l2tp\nkeyexchange=ikev1\nauthby=secret\ntype=transport\nleftprotoport=17/1701\nrightprotoport=17/1701\nauto=add\n# injected\r"
         with self.assertRaisesRegex(ValueError, "قالب"):
-            module.validate_ipsec_payload(config, ': PSK "long-safe-secret-123"\n')
+            module.validate_ipsec_payload(self.valid_ipsec_config() + "# injected\\n", ': PSK "long-safe-secret-123"\\n')
 
     def test_rejects_multiline_ipsec_secret(self):
-        config = "conn rmp-l2tp\nkeyexchange=ikev1\nauthby=secret\ntype=transport\nleftprotoport=17/1701\nrightprotoport=17/1701\nauto=add\n"
         with self.assertRaisesRegex(ValueError, "أسرار"):
-            module.validate_ipsec_payload(config, ': PSK "secret"\n: RSA "bad"\n')
+            module.validate_ipsec_payload(self.valid_ipsec_config(), ': PSK "long-safe-secret-123"\\n: RSA "bad"\\n')
 
     def test_accepts_generated_l2tp_server_config(self):
         config = """[modules]

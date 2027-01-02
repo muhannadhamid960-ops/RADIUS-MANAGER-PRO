@@ -1234,6 +1234,88 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
     return {"action":action,"success":True,"protocol":protocol,
             "message":output or "تم تنفيذ الإجراء. تحقق من حالة الخدمة والاتصال الفعلي."}
 
+@app.post("/api/vpn/server-actions/ipsec")
+def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    action=payload.get("action") if isinstance(payload,dict) else None
+    if action not in {"status","apply","start","stop","restart"}:
+        raise HTTPException(422,"إجراء IPsec غير مسموح")
+    ipsec_config=None
+    ipsec_secrets=None
+    if action=="apply":
+        settings=db.query(VPNServerSetting).filter_by(protocol="l2tp").first()
+        if settings is None or not settings.encrypted_secret:
+            raise HTTPException(409,"احفظ إعدادات L2TP/IPsec ومفتاحه المشترك أولاً")
+        key=os.getenv("RADIUS_FERNET_KEY","")
+        if not key:
+            raise HTTPException(503,"مفتاح تشفير إعدادات VPN غير مهيأ")
+        try:
+            shared_secret=Fernet(key.encode()).decrypt(settings.encrypted_secret.encode()).decode("utf-8")
+        except (InvalidToken,UnicodeDecodeError):
+            raise HTTPException(503,"تعذر فك تشفير مفتاح IPsec")
+        if len(shared_secret)<16 or any(ch in shared_secret for ch in "\n\r\\\""):
+            raise HTTPException(422,"مفتاح IPsec يحتوي محارف غير مسموحة؛ استخدم 16 محرفاً أو أكثر دون أسطر أو اقتباس")
+        ipsec_config="\\n".join([
+            "config setup",
+            "    uniqueids=no",
+            "",
+            "conn rmp-l2tp",
+            "    keyexchange=ikev1",
+            "    authby=secret",
+            "    type=transport",
+            "    left=%defaultroute",
+            "    leftprotoport=17/1701",
+            "    right=%any",
+            "    rightprotoport=17/1701",
+            "    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!",
+            "    esp=aes256-sha256,aes128-sha256!",
+            "    dpddelay=30s",
+            "    dpdtimeout=120s",
+            "    dpdaction=clear",
+            "    rekey=no",
+            "    auto=add",
+            ""
+        ])
+        ipsec_secrets=': PSK "'+shared_secret+'"\\n'
+    request_data={"action":"ipsec-"+action}
+    if action=="apply":
+        request_data["ipsec_config"]=ipsec_config
+        request_data["ipsec_secrets"]=ipsec_secrets
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+            control.settimeout(100)
+            control.connect("/run/rmp-vpn-accel-ppp.sock")
+            control.sendall((json.dumps(request_data)+"\\n").encode("utf-8"))
+            chunks=[]
+            while True:
+                part=control.recv(8192)
+                if not part: break
+                chunks.append(part)
+                if b"\\n" in part: break
+        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+    except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
+        raise HTTPException(503,"مدير IPsec غير مثبت أو مقبس التحكم غير متاح")
+    if not result.get("success"):
+        raise HTTPException(503,"تعذر تنفيذ إجراء IPsec؛ تحقق من تثبيت strongSwan وسجلاته")
+    output=result.get("output","").strip()
+    if action=="status":
+        return {"action":action,"service_state":output if output in {"active","inactive","failed","activating","deactivating"} else "unknown"}
+    if action=="stop":
+        try:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+                control.settimeout(10);control.connect("/run/rmp-vpn-accel-ppp.sock")
+                control.sendall((json.dumps({"action":"status"})+"\\n").encode())
+                raw=control.recv(8192)
+            active=json.loads(raw.split(b"\\n",1)[0].decode()).get("output","")
+            if active=="active":
+                raise HTTPException(409,"أوقف خادم L2TP أولاً قبل إيقاف IPsec")
+        except HTTPException: raise
+        except (OSError,ValueError,json.JSONDecodeError): pass
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.ipsec."+action,
+        target="l2tp",details="strongSwan service action requested"))
+    db.commit()
+    return {"action":action,"success":True,"message":output or "تم تنفيذ إجراء strongSwan."}
+
 @app.get("/api/vpn/server-config/wireguard")
 def preview_wireguard_server_config(request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)

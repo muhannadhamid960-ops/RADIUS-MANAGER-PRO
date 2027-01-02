@@ -14,7 +14,7 @@ BASE = {
     "server_network": "10.254.10.0/23",
     "api_port": 22007,
     "winbox_port": 32007,
-    "source_cidr": "198.51.100.0/24",
+    "source_cidr": "8.8.8.0/24",
     "winbox_enabled": True,
 }
 

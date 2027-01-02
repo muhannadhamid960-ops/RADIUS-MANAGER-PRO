@@ -25,16 +25,14 @@ def validate_config():
         raise ValueError("ملف /etc/accel-ppp.conf غير موجود؛ لم يتم إنشاء إعدادات VPN بعد.")
     if CONFIG.stat().st_mode & 0o077:
         raise ValueError("صلاحيات ملف إعداد ACCEL-PPP يجب أن تكون 0600 أو أكثر تقييداً.")
-    parser = configparser.ConfigParser(interpolation=None, strict=True, delimiters=("=",))
+    parser = configparser.ConfigParser(interpolation=None, strict=True, allow_no_value=True, delimiters=("=",))
     parser.optionxform = str
     try:
         with CONFIG.open(encoding="utf-8") as stream:
             parser.read_file(stream)
     except (OSError, configparser.Error) as exc:
         raise ValueError("تعذر تحليل ملف ACCEL-PPP: " + str(exc))
-    modules = {line.strip() for line in parser.get("modules", "__unused__", fallback="").splitlines()}
-    # ConfigParser treats bare module names as options with empty values.
-    modules.update(parser.options("modules") if parser.has_section("modules") else set())
+    modules = set(parser.options("modules")) if parser.has_section("modules") else set()
     if "modules" not in parser or "radius" not in modules:
         raise ValueError("قسم [modules] يجب أن يحمّل وحدة radius.")
     if "radius" not in parser or not parser.get("radius", "server", fallback="").strip():

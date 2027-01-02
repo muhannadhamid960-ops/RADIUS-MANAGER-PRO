@@ -2717,6 +2717,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
         raise HTTPException(409,"عنوان بوابة VPN المحفوظ غير صالح")
     if server_ip!="10.99.0.1":
         raise HTTPException(409,"تحويل المنافذ يتطلب بوابة VPN ثابتة 10.99.0.1")
+    was_active=router.remote_forward_active
     if payload.action=="activate":
         if router.connection_status!="online":
             raise HTTPException(409,"لا يمكن تفعيل الوصول البعيد قبل نجاح فحص منفذ API عبر نفق VPN")
@@ -2739,7 +2740,15 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
         action_name="router.remote_port_forward_deactivated"
     db.add(AuditEvent(actor=claims.get("sub","admin"),action=action_name,target=router.name,
         details=f"vpn_ip={router.vpn_ip};api_port={router.remote_api_port};winbox_port={router.remote_winbox_port}"))
-    db.commit()
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        try:
+            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip)
+        except Exception:
+            raise HTTPException(503,"فشل حفظ حالة تحويل المنافذ وتعذر إعادة مزامنة قواعد الخادم؛ يلزم فحص قواعد NAT") from exc
+        raise HTTPException(503,"تعذر حفظ حالة تحويل المنافذ؛ تمت إعادة قواعد الخادم إلى حالتها السابقة") from exc
     return {"success":True,"active":router.remote_forward_active,
         "remote_api_address":settings.endpoint+":"+str(router.remote_api_port),
         "remote_winbox_address":settings.endpoint+":"+str(router.remote_winbox_port),

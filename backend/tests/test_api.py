@@ -772,7 +772,7 @@ def test_vpn_client_ping_endpoint(monkeypatch):
         def settimeout(self,value): pass
         def connect(self,path): pass
         def sendall(self,data): pass
-        def recv(self,size): return api.json.dumps({"success":True,"output":api.json.dumps([peer])}).encode()+b"\\n"
+        def recv(self,size): return api.json.dumps({"success":True,"output":api.json.dumps([peer])}).encode()+b"\n"
     monkeypatch.setattr(api.socket,"socket",lambda *args,**kwargs:FakeControl())
     live=client.get("/api/vpn/clients/live-status?protocol=wireguard",headers=headers)
     assert live.status_code==200

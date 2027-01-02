@@ -20,7 +20,7 @@ The normal installer and updater install:
 
 The RADIUS setup provisions a dedicated strong random secret for the existing IPv4 localhost FreeRADIUS client and stores it in the root-only environment file as `RMP_ACCEL_RADIUS_SECRET`. The secret is not displayed in the dashboard. The update path provisions it once on older installations that do not yet have it.
 
-The VPN listeners are deliberately **not** started by installation or update. No UFW rules, AWS Security Group rules, IP forwarding, routes, or NAT rules are changed automatically.
+The VPN listeners are deliberately **not** started by installation or update. Clicking Start from the dashboard enables the selected service at boot as well as starting it now. No UFW rules, AWS Security Group rules, IP forwarding, routes, or NAT rules are changed automatically.
 
 ## WireGuard workflow
 

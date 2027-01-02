@@ -1014,6 +1014,8 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
             return {"service_state":"active"}
         return {"success":True,"message":"ACCEL-PPP restarted"}
     monkeypatch.setattr(api,"accel_ppp_server_action",fake_accel_action)
+    radius_restarts=[]
+    monkeypatch.setattr(api,"_vpn_radius_restart",lambda: radius_restarts.append(True) or True)
     monkeypatch.setenv("ADMIN_USERNAME","admin")
     monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
     monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
@@ -1038,11 +1040,16 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert settings.status_code==200
 
     provision=client.post(f"/api/routers/{router.json()['id']}/remote-vpn/provision",
-        headers=headers,json={"protocol":"sstp","client_type":"monitor_only"})
+        headers=headers,json={"protocol":"sstp","client_type":"managed_nas"})
     assert provision.status_code==201,provision.text
     body=provision.json()
     assert body["vpn_ip"].startswith("10.99.")
     assert body["server_peer_status"]=="applied"
+    assert body["radius_ready"] is True
+    assert radius_restarts==[True]
+    assert "radius add address=" in body["routeros_script"]
+    assert 'src-address="'+body["vpn_ip"]+'"' in body["routeros_script"]
+    assert 'address="10.99.0.1"' in body["routeros_script"]
     assert "sstp-client" in body["routeros_script"]
     assert "verify-server-certificate=yes" in body["routeros_script"]
     assert 'src-address="10.99.0.1/32"' in body["routeros_script"]
@@ -1060,8 +1067,10 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     with radius_test_engine.connect() as conn:
         checks=conn.execute(api.text("SELECT username,attribute,value FROM radcheck")).all()
         replies=conn.execute(api.text("SELECT username,attribute,value FROM radreply")).all()
+        nas_rows=conn.execute(api.text("SELECT nasname,secret FROM nas")).all()
     assert len(checks)==1 and checks[0][1]=="Cleartext-Password"
     assert len(replies)==1 and replies[0][1]=="Framed-IP-Address"
+    assert len(nas_rows)==1 and nas_rows[0][0]==body["vpn_ip"] and len(nas_rows[0][1])>=32
     assert replies[0][2]==body["vpn_ip"]
 
     status=client.get(f"/api/routers/{router.json()['id']}/remote-vpn",headers=headers)

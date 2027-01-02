@@ -60,7 +60,7 @@ jobs:
           node --check /tmp/rmp-ui.js
           node --check /tmp/rmp-portal.js
       - name: Run API tests
-        run: PYTHONPATH=backend DATABASE_URL=sqlite:///./ci-test.db pytest -q
+        run: PYTHONPATH=backend DATABASE_URL=sqlite:///./ci-test.db pytest -q backend/tests
       - name: Validate FreeRADIUS SQL setup on Ubuntu
         run: |
           sudo apt-get update

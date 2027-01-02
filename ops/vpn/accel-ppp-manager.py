@@ -111,15 +111,18 @@ def atomic_secret_file(path, content):
 
 
 def validate_ipsec_payload(config, secrets):
-    if not isinstance(config, str) or len(config) > 16000 or not isinstance(secrets, str) or len(secrets) > 2048:
-        raise ValueError("حجم إعداد IPsec غير صالح.")
-    required = ("conn rmp-l2tp", "keyexchange=ikev1", "authby=secret",
-                "type=transport", "leftprotoport=17/1701",
-                "rightprotoport=17/1701", "auto=add")
-    if any(token not in config for token in required) or "\r" in config:
+    expected = [
+        "config setup", "    uniqueids=no", "", "conn rmp-l2tp",
+        "    keyexchange=ikev1", "    authby=secret", "    type=transport",
+        "    left=%defaultroute", "    leftprotoport=17/1701", "    right=%any",
+        "    rightprotoport=17/1701",
+        "    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!",
+        "    esp=aes256-sha256,aes128-sha256!", "    dpddelay=30s",
+        "    dpdtimeout=120s", "    dpdaction=clear", "    rekey=no", "    auto=add"
+    ]
+    if not isinstance(config, str) or len(config) > 16000 or config.splitlines() != expected:
         raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
-    if (not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"')
-            or "\n" in secrets.rstrip("\n") or "\r" in secrets):
+    if not isinstance(secrets, str) or not re.fullmatch(r': PSK "[A-Za-z0-9._!@#$%^&*()+,=-]{16,128}"\\n?', secrets):
         raise ValueError("ملف أسرار IPsec غير صالح.")
     return True
 

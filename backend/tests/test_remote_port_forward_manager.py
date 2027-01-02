@@ -114,3 +114,25 @@ def test_remote_forward_can_update_winbox_state_without_orphan_rules(tmp_path, m
     assert len(removed) == 1 and len(removed[0]) == 8
     assert len(installed) == 2 and len(installed[1]) == 4
     assert manager.load_state()[0]["winbox_enabled"] is False
+
+
+def test_remote_forward_accepts_new_default_wireguard_pool():
+    request = valid_request()
+    request["vpn_ip"] = "10.254.254.8"
+    request["server_ip"] = "10.254.254.1"
+    planned = manager.rules(request)
+    assert len(planned) == 8
+    assert "10.254.254.8:8728" in repr(planned)
+    assert "10.254.254.1" in repr(planned)
+
+
+def test_remote_forward_rejects_peer_outside_gateway_subnet():
+    request = valid_request()
+    request["vpn_ip"] = "10.254.253.8"
+    request["server_ip"] = "10.254.254.1"
+    try:
+        manager.validate(request)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("peer outside the gateway subnet was accepted")

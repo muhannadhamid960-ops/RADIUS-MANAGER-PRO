@@ -2551,3 +2551,50 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
 
 
+
+
+async def _remote_vpn_health_loop():
+    """Check the RouterOS API TCP listener over each assigned VPN address once per minute."""
+    while True:
+        db=SessionLocal()
+        try:
+            routers=db.query(MikrotikRouter).filter(
+                MikrotikRouter.vpn_ip.isnot(None),
+                MikrotikRouter.vpn_ip!="",
+                MikrotikRouter.remote_api_port.isnot(None)
+            ).all()
+            for router in routers:
+                online=False
+                try:
+                    reader,writer=await asyncio.wait_for(
+                        asyncio.open_connection(router.vpn_ip,8728),timeout=4.0)
+                    online=True
+                    writer.close()
+                    await writer.wait_closed()
+                except (OSError,asyncio.TimeoutError):
+                    online=False
+                router.connection_status="online" if online else "offline"
+                if online:
+                    router.last_seen_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+        await asyncio.sleep(60)
+
+
+@app.on_event("startup")
+async def start_remote_vpn_health_monitor():
+    app.state.remote_vpn_health_task=asyncio.create_task(_remote_vpn_health_loop())
+
+
+@app.on_event("shutdown")
+async def stop_remote_vpn_health_monitor():
+    task=getattr(app.state,"remote_vpn_health_task",None)
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

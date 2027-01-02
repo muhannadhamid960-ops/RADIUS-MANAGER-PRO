@@ -50,7 +50,7 @@ def validate_config():
         if parser.has_section(section_name):
             extras = set(parser.options(section_name)) - allowed
             if section_name == "ip-pool":
-                extras = {x for x in extras if not re.fullmatch(r"\\d{1,3}(?:\\.\\d{1,3}){3}-\\d{1,3}(?:\\.\\d{1,3}){3},rmp_(?:l2tp|sstp)", x)}
+                extras = {x for x in extras if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}-\d{1,3}(?:\.\d{1,3}){3},rmp_(?:l2tp|sstp)", x)}
             if extras:
                 raise ValueError("خيارات غير مسموحة في [" + section_name + "]: " + ",".join(sorted(extras)))
     modules = set(parser.options("modules")) if parser.has_section("modules") else set()
@@ -62,7 +62,7 @@ def validate_config():
     if "radius" not in parser or not parser.get("radius", "server", fallback="").strip():
         raise ValueError("يجب ضبط [radius] server بعنوان FreeRADIUS وسر مشترك.")
     server = parser.get("radius", "server").strip()
-    if not re.fullmatch(r"127\\.0\\.0\\.1,[A-Za-z0-9._-]{16,128},auth-port=1812,acct-port=1813,req-limit=50", server):
+    if not re.fullmatch(r"127\.0\.0\.1,[A-Za-z0-9._-]{16,128},auth-port=1812,acct-port=1813,req-limit=50", server):
         raise ValueError("إعداد خادم RADIUS يجب أن يستخدم localhost والسر القوي والمنفذين 1812/1813 المحددين.")
     protocols = []
     for name in ("l2tp", "sstp"):

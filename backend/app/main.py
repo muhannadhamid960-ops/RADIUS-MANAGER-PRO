@@ -468,7 +468,7 @@ class RouterIn(BaseModel):
     password:str=Field(min_length=8,max_length=128)
 
 class RemoteVPNProvisionIn(BaseModel):
-    protocol:str=Field(pattern="^(wireguard|sstp)$")
+    protocol:str=Field(pattern="^(wireguard|l2tp|sstp)$")
     client_type:str=Field(default="managed_nas",pattern="^(managed_nas|monitor_only)$")
 
 class RemotePortForwardIn(BaseModel):

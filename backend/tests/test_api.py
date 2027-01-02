@@ -1038,7 +1038,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert "verify-server-certificate=yes" in body["routeros_script"]
     assert 'src-address="10.99.0.1/32"' in body["routeros_script"]
     assert "RMP-VPN-MGMT" in body["routeros_script"]
-    assert "RMP-DENY-WAN-MGMT" not in body["routeros_script"]
+    assert "/ip firewall filter remove [find comment=RMP-DENY-WAN-MGMT]" in body["routeros_script"]
     assert "dst-port=8728,8291 action=drop" not in body["routeros_script"]
     assert "/ip service set api address=" not in body["routeros_script"]
     assert "/ip service set winbox address=" not in body["routeros_script"]

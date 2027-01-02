@@ -88,8 +88,24 @@ def validate_config():
         if name == "sstp":
             pem = section.get("ssl-pemfile", "").strip()
             key = section.get("ssl-keyfile", "").strip()
-            if not pem or not key or not Path(pem).is_file() or not Path(key).is_file():
+            if not pem or not key:
                 raise ValueError("SSTP يتطلب ssl-pemfile و ssl-keyfile موجودين فعلياً.")
+            allowed_cert_roots = (Path("/etc/ssl").resolve(), Path("/etc/letsencrypt").resolve())
+            resolved_paths = []
+            for label, value in (("ssl-pemfile", pem), ("ssl-keyfile", key)):
+                candidate = Path(value)
+                if not candidate.is_absolute():
+                    raise ValueError(label + " يجب أن يستخدم مساراً مطلقاً.")
+                try:
+                    resolved = candidate.resolve(strict=True)
+                except OSError:
+                    raise ValueError(label + " غير موجود أو يتعذر الوصول إليه.")
+                if not resolved.is_file() or not any(resolved == root or root in resolved.parents for root in allowed_cert_roots):
+                    raise ValueError(label + " يجب أن يكون ملفاً داخل /etc/ssl أو /etc/letsencrypt.")
+                resolved_paths.append((label, resolved))
+            key_path = resolved_paths[1][1]
+            if key_path.stat().st_mode & 0o077:
+                raise ValueError("ملف مفتاح SSTP الخاص يجب ألا يكون مقروءاً أو قابلاً للكتابة للمجموعة أو الآخرين.")
             if "tls1.2" not in section.get("ssl-protocol", "tls1.2,tls1.3"):
                 raise ValueError("يجب تفعيل TLS 1.2 أو أحدث لشهادة SSTP.")
     return {"valid": True, "protocols": protocols, "radius_server_configured": True}

@@ -1083,6 +1083,39 @@ async def probe_router(router_id:int,request:Request,db:Session=Depends(db_sessi
     except httpx.HTTPError:
         raise HTTPException(502,"تعذر الاتصال بالراوتر عبر HTTPS REST API")
 
+@app.post("/api/routers/{router_id}/ping")
+def ping_router_vpn_tunnel(router_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    router=db.get(MikrotikRouter,router_id)
+    if router is None:
+        raise HTTPException(404,"الراوتر غير موجود")
+    if not router.active or not router.vpn_ip:
+        raise HTTPException(409,"الراوتر غير مربوط بنفق VPN فعال")
+    try:
+        target=str(ipaddress.ip_address(router.vpn_ip))
+    except ValueError:
+        raise HTTPException(409,"عنوان نفق الراوتر غير صالح")
+    binary=shutil.which("ping",path="/usr/sbin:/usr/bin:/sbin:/bin")
+    if not binary:
+        raise HTTPException(503,"أداة ping غير مثبتة على الخادم")
+    try:
+        result=subprocess.run([binary,"-n","-c","1","-W","2",target],
+            capture_output=True,text=True,timeout=3,check=False,
+            env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C","LC_ALL":"C"})
+    except subprocess.TimeoutExpired:
+        return {"router_id":router.id,"vpn_ip":target,"reachable":False,"latency_ms":None,"detail":"انتهت مهلة ICMP"}
+    output=(result.stdout or "")+"\n"+(result.stderr or "")
+    match=re.search(r"time[=<]([0-9.]+)\s*ms",output)
+    reachable=result.returncode==0
+    if reachable:
+        router.last_seen_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        router.connection_status="online"
+        db.commit()
+    return {"router_id":router.id,"vpn_ip":target,"reachable":reachable,
+        "latency_ms":float(match.group(1)) if match else (0.0 if reachable else None),
+        "detail":"ICMP echo reply received" if reachable else "لا يوجد رد ICMP من عنوان VPN"}
+
+
 @app.get("/api/routers/{router_id}/live-stats")
 def router_live_stats(router_id:int,request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)

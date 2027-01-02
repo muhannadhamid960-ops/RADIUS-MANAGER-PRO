@@ -11,6 +11,7 @@ import re
 import json
 import tempfile
 import subprocess
+import socket
 from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -1055,8 +1056,6 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
     action=payload.get("action") if isinstance(payload,dict) else None
     if action not in {"status","start","stop","restart","apply"}:
         raise HTTPException(422,"إجراء WireGuard غير مسموح")
-    helper="/usr/local/sbin/rmp-vpn-wireguard"
-    command=["sudo","-n",helper,action]
     config_input=None
     if action=="apply":
         settings=db.query(VPNServerSetting).filter_by(protocol="wireguard").first()
@@ -1088,17 +1087,31 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
                           "PublicKey = "+client.client_public_key,
                           "AllowedIPs = "+str(address)+"/32"])
         config_input="\n".join(lines)+"\n"
+    request_data={"action":action}
+    if action=="apply":
+        request_data["config"]=config_input
     try:
-        result=subprocess.run(command,input=config_input,text=True,capture_output=True,timeout=90,
-                              check=False,env={**os.environ,"PATH":"/usr/sbin:/usr/bin:/sbin:/bin"})
-    except (FileNotFoundError,subprocess.TimeoutExpired):
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+            control.settimeout(100)
+            control.connect("/run/rmp-vpn-wireguard.sock")
+            control.sendall((json.dumps(request_data)+"\\n").encode("utf-8"))
+            chunks=[]
+            while True:
+                part=control.recv(8192)
+                if not part:
+                    break
+                chunks.append(part)
+                if b"\\n" in part:
+                    break
+        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+    except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
         raise HTTPException(503,"مدير WireGuard غير مثبت أو لم يستجب؛ شغّل مثبت مدير VPN أولاً")
-    if result.returncode!=0:
-        # Do not return helper stderr: it may contain local paths or configuration diagnostics.
+    if not result.get("success"):
         raise HTTPException(503,"تعذر تنفيذ إجراء WireGuard. تحقق من تثبيت المدير وحالة الخدمة وسجلات النظام.")
     if action=="status":
-        state=(result.stdout or "").strip()
-        return {"action":"status","service_state":state if state in {"active","inactive","failed","activating","deactivating"} else "unknown"}
+        output=result.get("output","").strip()
+        state=output if output in {"active","inactive","failed","activating","deactivating"} else "unknown"
+        return {"action":"status","service_state":state}
     db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.wireguard."+action,
                       target="wg0",details="WireGuard service action requested"))
     db.commit()

@@ -20,6 +20,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token, hash_password
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives.asymmetric import x25519
+from cryptography.hazmat.primitives import serialization
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
 engine=create_engine(DATABASE_URL,pool_pre_ping=True,connect_args={"check_same_thread":False} if DATABASE_URL.startswith("sqlite") else {})
@@ -880,6 +882,111 @@ def vpn_routeros_script(profile_id:int,db:Session=Depends(db_session)):
         script=f"/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
     router=db.get(MikrotikRouter,item.router_id)
     return {"profile_id":item.id,"protocol":item.protocol,"router":router.name if router else "","script":script,"warning":"الأوامر لم تُنفذ تلقائياً. راجعها وتأكد من إعداد خادم VPN والجدار الناري والشهادات والمسارات قبل تنفيذها على الراوتر."}
+
+
+@app.get("/api/vpn/profiles/{profile_id}/server-config")
+def vpn_server_config(profile_id:int,request:Request,db:Session=Depends(db_session)):
+    item=db.get(VPNProfile,profile_id)
+    if item is None: raise HTTPException(404,"ملف VPN غير موجود")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    try:
+        cipher=Fernet(key.encode())
+        credentials=json.loads(cipher.decrypt(item.encrypted_credentials.encode()).decode())
+    except (InvalidToken,ValueError,json.JSONDecodeError):
+        raise HTTPException(503,"تعذر فك تشفير بيانات VPN")
+    files={}
+    notes=[]
+    if item.protocol=="wireguard":
+        if not item.interface_address:
+            raise HTTPException(422,"أدخل عنوان واجهة العميل مثل 10.200.0.2/24 أولاً")
+        try:
+            client_iface=ipaddress.ip_interface(item.interface_address)
+            network=client_iface.network
+            server_ip=network.network_address+1
+            if client_iface.ip==server_ip:
+                server_ip=network.network_address+2
+            if server_ip not in network or server_ip==client_iface.ip:
+                raise ValueError("لا يوجد عنوان خادم متاح ضمن الشبكة")
+        except ValueError:
+            raise HTTPException(422,"عنوان WireGuard غير صالح أو لا يترك عنواناً للخادم")
+        if not credentials.get("server_private_key"):
+            private=x25519.X25519PrivateKey.generate()
+            private_raw=private.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
+            public_raw=private.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+            credentials["server_private_key"]=base64.b64encode(private_raw).decode()
+            item.server_public_key=base64.b64encode(public_raw).decode()
+            item.encrypted_credentials=cipher.encrypt(json.dumps(credentials).encode()).decode()
+            db.add(AuditEvent(actor=decode_token(request.headers.get("authorization","")[7:])["sub"],action="vpn.server_generated",target=item.name,details="protocol=wireguard"))
+            db.commit()
+        files["/etc/wireguard/wg0.conf"]=(
+            "[Interface]\n"
+            f"Address = {server_ip}/{network.prefixlen}\n"
+            f"ListenPort = {item.endpoint_port}\n"
+            f"PrivateKey = {credentials['server_private_key']}\n\n"
+            "[Peer]\n"
+            "PublicKey = <MIKROTIK_CLIENT_PUBLIC_KEY>\n"
+            f"AllowedIPs = {client_iface.ip}/32\n"
+        )
+        notes.append("بعد إنشاء واجهة WireGuard على MikroTik انسخ مفتاحها العام إلى MIKROTIK_CLIENT_PUBLIC_KEY ثم فعّل wg-quick على الخادم.")
+    elif item.protocol=="l2tp":
+        if not credentials.get("username") or not credentials.get("password") or not credentials.get("ipsec_secret"):
+            raise HTTPException(422,"بيانات L2TP/IPsec غير مكتملة")
+        files["/etc/ipsec.conf"]=(
+            "config setup\n    uniqueids=no\n\n"
+            "conn rmp-l2tp\n    keyexchange=ikev1\n    authby=secret\n"
+            "    type=transport\n    auto=add\n    rekey=no\n"
+            "    keyingtries=%forever\n    left=%any\n    leftprotoport=17/1701\n"
+            f"    right={item.endpoint}\n    rightprotoport=17/%any\n"
+            "    ike=aes256-sha256-modp2048!\n    esp=aes256-sha256!\n"
+        )
+        files["/etc/ipsec.secrets"]=f": PSK \"{credentials['ipsec_secret']}\"\n"
+        files["/etc/xl2tpd/xl2tpd.conf"]=(
+            "[global]\n"
+            f"port = {item.endpoint_port}\n\n"
+            "[lns default]\n"
+            "ip range = 10.250.0.10-10.250.0.200\n"
+            "local ip = 10.250.0.1\n"
+            "require chap = yes\n"
+            "refuse pap = yes\n"
+            "require authentication = yes\n"
+            "name = RADIUS-MANAGER-PRO\n"
+            "ppp debug = no\n"
+            "pppoptfile = /etc/ppp/options.xl2tpd\n"
+            "length bit = yes\n"
+        )
+        files["/etc/ppp/chap-secrets"]=f"\"{credentials['username']}\" l2tpd \"{credentials['password']}\" *\n"
+        files["/etc/ppp/options.xl2tpd"]="require-mschap-v2\nrefuse-pap\nrefuse-chap\nrequire-mppe-128\nms-dns 1.1.1.1\nmtu 1400\nmru 1400\n"
+        notes.append("هذه ملفات إعداد مبدئية لخادم strongSwan وxl2tpd؛ راجع عناوين الشبكات والجدار الناري واسم واجهة WAN قبل تشغيل الخدمات.")
+    else:
+        if not credentials.get("username") or not credentials.get("password"):
+            raise HTTPException(422,"بيانات SSTP غير مكتملة")
+        files["/etc/accel-ppp.conf"]=(
+            "[modules]\nlog_file\nsstp\nppp\nauth_pap\nauth_chap_md5\nradius\n\n"
+            "[log]\nlog-file=/var/log/accel-ppp.log\n\n"
+            "[sstp]\n"
+            f"bind=0.0.0.0:{item.endpoint_port}\n"
+            "accept=ssl\n"
+            "cert=/etc/ssl/certs/rmp-sstp-fullchain.pem\n"
+            "key=/etc/ssl/private/rmp-sstp.key\n"
+            "ssl-protocol= tlsv1.2,tlsv1.3\n\n"
+            "[ppp]\nverbose=1\nmtu=1400\nmru=1400\n\n"
+            "[auth]\nauth=mschap-v2\n\n"
+            "[ip-pool]\n10.251.0.10-10.251.0.200\n\n"
+            "[radius]\n# أضف عنوان FreeRADIUS والـ shared secret بعد تثبيت accel-ppp\n"
+        )
+        files["/etc/ppp/chap-secrets"]=f"\"{credentials['username']}\" * \"{credentials['password']}\" *\n"
+        notes.append("يلزم تثبيت accel-ppp وإصدار شهادة TLS موثوقة ووضع ملفات الشهادة في المسارات المحددة قبل تشغيل SSTP.")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    if item.protocol!="wireguard":
+        db.add(AuditEvent(actor=actor,action="vpn.server_config_generated",target=item.name,details=f"protocol={item.protocol}"))
+        db.commit()
+    return {
+        "profile_id":item.id,"protocol":item.protocol,"server":item.endpoint,
+        "files":files,"notes":notes,
+        "warning":"تم توليد ملفات إعداد فقط؛ لم يتم تثبيت خدمات VPN أو فتح المنافذ أو تشغيل الخادم تلقائياً."
+    }
+
 
 @app.delete("/api/vpn/profiles/{profile_id}")
 def delete_vpn_profile(profile_id:int,request:Request,db:Session=Depends(db_session)):

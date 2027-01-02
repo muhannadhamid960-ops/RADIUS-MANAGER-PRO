@@ -54,7 +54,8 @@ Certificate issuance and renewal are not automated yet. Use a trusted certificat
 - The service controllers perform structural validation and safe file writes; they do not replace a real end-to-end MikroTik handshake test.
 - L2TP/IPsec and SSTP do not yet have full live client/session telemetry in the dashboard.
 - WireGuard handshake/byte-rate polling and scheduled ping history are not yet implemented; the existing Ping button is a manual reachability test and is separate from tunnel state.
-- `Managed NAS` and `Monitor only` are stored as client classifications, but automatic NAS enrollment, router polling, subscriber-session correlation and cleanup on client deletion still need implementation.
+- `Managed NAS` now creates a FreeRADIUS NAS client with a generated encrypted shared secret; L2TP/SSTP credentials and fixed tunnel addresses are added to FreeRADIUS. The generated MikroTik script configures RADIUS on the router, and deleting the VPN client removes its associated RADIUS rows. `Monitor only` creates only the PPP tunnel-authentication records when required, and does not register the router as a subscriber NAS.
+- Router polling, session correlation, live tunnel telemetry, and automatic cleanup after an unreachable router still need implementation.
 - L2TP/IPsec and WireGuard require the relevant UDP ports to be allowed by the operator in the cloud firewall/security group and host firewall. SSTP requires TCP 443. Confirm existing SSH access before changing any firewall policy.
 
 ## Security notes

@@ -1849,7 +1849,7 @@ def get_vpn_server_settings(protocol:str,request:Request,db:Session=Depends(db_s
     if item is None:
         defaults={"wireguard":(51820,"10.254.254.1/24","10.254.254.0/24",1420),
                   "l2tp":(1701,"10.254.253.1/24","10.254.253.0/24",1400),
-                  "sstp":(443,"10.254.252.1/24","10.254.252.0/24",1400)}
+                  "sstp":(443,"10.254.253.1/24","10.254.253.0/24",1400)}
         port,interface,pool,mtu=defaults[protocol]
         return {"protocol":protocol,"endpoint":"","listen_port":port,"server_interface":interface,
                 "client_pool":pool,"dns_servers":"1.1.1.1,8.8.8.8","mtu":mtu,"domain":"",

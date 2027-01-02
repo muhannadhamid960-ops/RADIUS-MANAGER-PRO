@@ -48,33 +48,64 @@ if ! mysql "$RADIUS_DB_NAME" -Nse "SHOW TABLES LIKE 'radcheck'" | grep -q radche
   mysql "$RADIUS_DB_NAME" < "$SCHEMA"
 fi
 
-# Register a dedicated local ACCEL-PPP RADIUS client using a random secret.
-# Reuse an existing loopback client only when its secret is strong and shell-safe.
+# Give the local ACCEL-PPP process a dedicated strong secret by updating
+# only FreeRADIUS' existing IPv4 localhost client (not the NAS SQL table).
 if [[ -z "${RMP_ACCEL_RADIUS_SECRET:-}" ]]; then
-  EXISTING_RADIUS_SECRET="$(mysql "$RADIUS_DB_NAME" -Nse "SELECT secret FROM nas WHERE nasname='127.0.0.1' ORDER BY id LIMIT 1" 2>/dev/null || true)"
-  if [[ -n "$EXISTING_RADIUS_SECRET" ]]; then
-    if [[ ! "$EXISTING_RADIUS_SECRET" =~ ^[A-Za-z0-9._-]{16,128}$ || "$EXISTING_RADIUS_SECRET" == "testing123" ]]; then
-      echo "يوجد عميل RADIUS على 127.0.0.1 بسر غير آمن أو غير مدعوم؛ عالج تعارض العميل قبل إعداد ACCEL-PPP." >&2
-      exit 1
-    fi
-    RMP_ACCEL_RADIUS_SECRET="$EXISTING_RADIUS_SECRET"
-  else
-    RMP_ACCEL_RADIUS_SECRET="$(openssl rand -hex 32)"
-    mysql "$RADIUS_DB_NAME" -e "INSERT INTO nas (nasname,shortname,type,secret,description) VALUES ('127.0.0.1','rmp-accel-ppp','other','$RMP_ACCEL_RADIUS_SECRET','RADIUS Manager Pro ACCEL-PPP')"
-  fi
-  printf 'RMP_ACCEL_RADIUS_SECRET=%s\n' "$RMP_ACCEL_RADIUS_SECRET" >> "$ENV_FILE"
-elif [[ ! "$RMP_ACCEL_RADIUS_SECRET" =~ ^[A-Za-z0-9._-]{16,128}$ || "$RMP_ACCEL_RADIUS_SECRET" == "testing123" ]]; then
-  echo "RMP_ACCEL_RADIUS_SECRET يجب أن يكون سراً قوياً من 16 إلى 128 محرفاً آمن الترميز." >&2
-  exit 1
-else
-  EXISTING_RADIUS_SECRET="$(mysql "$RADIUS_DB_NAME" -Nse "SELECT secret FROM nas WHERE nasname='127.0.0.1' ORDER BY id LIMIT 1" 2>/dev/null || true)"
-  if [[ -z "$EXISTING_RADIUS_SECRET" ]]; then
-    mysql "$RADIUS_DB_NAME" -e "INSERT INTO nas (nasname,shortname,type,secret,description) VALUES ('127.0.0.1','rmp-accel-ppp','other','$RMP_ACCEL_RADIUS_SECRET','RADIUS Manager Pro ACCEL-PPP')"
-  elif [[ "$EXISTING_RADIUS_SECRET" != "$RMP_ACCEL_RADIUS_SECRET" ]]; then
-    echo "سر عميل RADIUS المحلي الموجود لا يطابق RMP_ACCEL_RADIUS_SECRET؛ لم يتم استبدال سر جهاز قائم." >&2
-    exit 1
-  fi
+  RMP_ACCEL_RADIUS_SECRET="$(openssl rand -hex 32)"
 fi
+if [[ ! "$RMP_ACCEL_RADIUS_SECRET" =~ ^[A-Za-z0-9._-]{16,128}$ || "$RMP_ACCEL_RADIUS_SECRET" == "testing123" ]]; then
+  echo "RMP_ACCEL_RADIUS_SECRET يجب أن يكون سراً قوياً من 16 إلى 128 محرفاً." >&2
+  exit 1
+fi
+CLIENTS_FILE="/etc/freeradius/3.0/clients.conf"
+if [[ ! -f "$CLIENTS_FILE" ]]; then
+  echo "ملف clients.conf غير موجود؛ تعذر إعداد عميل RADIUS المحلي لـ ACCEL-PPP." >&2
+  exit 1
+fi
+RMP_ACCEL_RADIUS_SECRET="$RMP_ACCEL_RADIUS_SECRET" python3 - "$CLIENTS_FILE" "$ENV_FILE" <<'PY'
+import os, re, sys, tempfile
+from pathlib import Path
+path, env_path = Path(sys.argv[1]), Path(sys.argv[2])
+text = path.read_text(encoding="utf-8")
+match = re.search(r"(?m)^([ \\t]*)client[ \\t]+localhost[ \\t]*\\{", text)
+if not match:
+    raise SystemExit("لم يتم العثور على client localhost في clients.conf؛ لم يتم تعديل إعدادات RADIUS.")
+start = match.start()
+open_brace = text.find("{", match.start())
+depth = 0
+end = None
+for pos in range(open_brace, len(text)):
+    if text[pos] == "{": depth += 1
+    elif text[pos] == "}":
+        depth -= 1
+        if depth == 0:
+            end = pos + 1
+            break
+if end is None:
+    raise SystemExit("كتلة client localhost غير مكتملة.")
+block = text[start:end]
+secret = os.environ["RMP_ACCEL_RADIUS_SECRET"]
+if re.search(r"(?m)^([ \\t]*)secret[ \\t]*=", block):
+    block = re.sub(r"(?m)^([ \\t]*)secret[ \\t]*=.*$", lambda m: m.group(1) + "secret = " + secret, block, count=1)
+else:
+    block = block[:-1] + "    secret = " + secret + "\\n}"
+updated = text[:start] + block + text[end:]
+mode = path.stat().st_mode & 0o777
+fd, temp = tempfile.mkstemp(prefix=".clients.conf.", dir=str(path.parent), text=True)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(updated)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(temp, mode)
+    os.replace(temp, path)
+finally:
+    if os.path.exists(temp): os.unlink(temp)
+env_text = env_path.read_text(encoding="utf-8")
+if not re.search(r"(?m)^RMP_ACCEL_RADIUS_SECRET=", env_text):
+    with env_path.open("a", encoding="utf-8") as stream:
+        stream.write("RMP_ACCEL_RADIUS_SECRET=" + secret + "\\n")
+PY
 chmod 600 "$ENV_FILE"
 
 MODULE="/etc/freeradius/3.0/mods-available/sql"

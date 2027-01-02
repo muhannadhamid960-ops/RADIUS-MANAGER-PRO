@@ -589,6 +589,7 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     assert "l2tp-client" in script.json()["routeros_script"]
     assert "Long-VPN-Password-123!" in script.json()["routeros_script"]
     assert "radius add address=" in script.json()["routeros_script"]
+    assert "/radius incoming set accept=yes port=3799" in script.json()["routeros_script"]
     assert script.json()["radius_enabled"] is True
     with radius_test_engine.connect() as conn:
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck WHERE username='branch-l2tp'")).scalar()==1
@@ -819,3 +820,52 @@ def test_router_ppp_session_management_requires_network_authorization(monkeypatc
     # Authenticated users still receive a normal not-found response for an unknown router.
     assert client.get("/api/routers/999999/ppp-active",headers=headers).status_code==404
     assert client.delete("/api/routers/999999/ppp-active/%2AA",headers=headers).status_code==404
+
+
+def test_radius_disconnect_uses_configured_mikrotik_coa_port(monkeypatch):
+    from app.security import _password_hash
+    import app.main as api
+    from sqlalchemy.pool import StaticPool
+
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_COA_PORT","4812")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+
+    radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("CREATE TABLE nas (id INTEGER PRIMARY KEY, nasname TEXT, secret TEXT)"))
+        conn.execute(api.text("CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, nasipaddress TEXT, acctsessionid TEXT, acctstoptime TEXT)"))
+        conn.execute(api.text("INSERT INTO nas (nasname,secret) VALUES ('192.0.2.10','shared-secret-test')"))
+        conn.execute(api.text("INSERT INTO radacct (username,nasipaddress,acctsessionid,acctstoptime) VALUES ('coa-user','192.0.2.10','session-123',NULL)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    monkeypatch.setattr(api.shutil,"which",lambda name:"/usr/bin/radclient")
+    captured={}
+    class FakeProcess:
+        returncode=0
+        async def communicate(self,payload):
+            captured["payload"]=payload.decode()
+            return (b"Disconnect-ACK",b"")
+    async def fake_create_subprocess_exec(*args,**kwargs):
+        captured["args"]=args
+        return FakeProcess()
+    monkeypatch.setattr(api.asyncio,"create_subprocess_exec",fake_create_subprocess_exec)
+
+    response=client.post("/api/radius/disconnect/coa-user",headers=headers)
+    assert response.status_code==200
+    assert response.json()["disconnected"]==1
+    assert "192.0.2.10:4812" in captured["args"]
+    assert 'Acct-Session-Id = "session-123"' in captured["payload"]
+    radius_test_engine.dispose()
+
+
+def test_radius_coa_port_rejects_invalid_configuration(monkeypatch):
+    import app.main as api
+    monkeypatch.setenv("RADIUS_COA_PORT","70000")
+    try:
+        api._radius_coa_port()
+        assert False,"invalid CoA port must be rejected"
+    except api.HTTPException as exc:
+        assert exc.status_code==503

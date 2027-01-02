@@ -5,7 +5,7 @@ RADIUS MANAGER PRO is the central Ubuntu VPN server. MikroTik routers connect ou
 ## Supported server components
 
 - **WireGuard** — managed by the restricted root-owned Unix-socket controller. The API generates the server configuration from encrypted database keys and registered peers.
-- **L2TP/IPsec** — ACCEL-PPP provides L2TPv2 and RADIUS PPP authentication/accounting; strongSwan provides the separate IKEv1 transport-mode IPsec layer.
+- **L2TP/IPsec** — ACCEL-PPP provides L2TPv2 and RADIUS PPP authentication/accounting; strongSwan provides the separate IKEv1 transport-mode IPsec layer. The daemon has a distinct systemd unit from its root-only control service, and its pre-start guard requires active IPsec whenever the config includes L2TP.
 - **SSTP** — ACCEL-PPP provides SSTP over TLS. The certificate chain and private key are configured as separate existing files.
 
 The ACCEL-PPP and strongSwan controllers accept only fixed allowlisted actions. API-to-root communication uses a local Unix socket owned by root and group `www-data`; no general sudo or shell command is exposed.
@@ -55,7 +55,8 @@ Certificate issuance and renewal are not automated yet. Use a trusted certificat
 - L2TP/IPsec and SSTP do not yet have full live client/session telemetry in the dashboard.
 - WireGuard handshake/byte-rate polling and scheduled ping history are not yet implemented; the existing Ping button is a manual reachability test and is separate from tunnel state.
 - `Managed NAS` now creates a FreeRADIUS NAS client with a generated encrypted shared secret; L2TP/SSTP credentials and fixed tunnel addresses are added to FreeRADIUS. The generated MikroTik script configures RADIUS on the router, and deleting the VPN client removes its associated RADIUS rows. `Monitor only` creates only the PPP tunnel-authentication records when required, and does not register the router as a subscriber NAS.
-- Router polling, session correlation, live tunnel telemetry, and automatic cleanup after an unreachable router still need implementation.
+- The dashboard now reads WireGuard peer handshakes and RX/TX byte counters, plus active PPP sessions and accounting bytes from FreeRADIUS for L2TP/SSTP and Managed NAS. These are live snapshots; rate history, scheduled polling and full subscriber-session correlation still need implementation.
+- Router polling and automatic cleanup after an unreachable router still need implementation.
 - L2TP/IPsec and WireGuard require the relevant UDP ports to be allowed by the operator in the cloud firewall/security group and host firewall. SSTP requires TCP 443. Confirm existing SSH access before changing any firewall policy.
 
 ## Security notes

@@ -140,6 +140,7 @@ class MikrotikRouter(Base):
     encrypted_vpn_password:Mapped[str]=mapped_column(String(4096),default="")
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
+    remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))

@@ -55,7 +55,6 @@ PublicKey = {KEY}
         with self.assertRaises(ValueError):
             module.validate_config(config)
 
-
     def test_rejects_duplicate_peer_directives(self):
         config = f"""[Interface]
 Address = 10.200.0.1/24
@@ -72,15 +71,3 @@ AllowedIPs = 10.200.0.2/32
 
 if __name__ == "__main__":
     unittest.main()
-
-        config = f"""[Interface]
-Address = 10.200.0.1/24
-ListenPort = 51820
-PrivateKey = {KEY}
-[Peer]
-PublicKey = {KEY}
-PublicKey = {KEY}
-AllowedIPs = 10.200.0.2/32
-"""
-        with self.assertRaises(ValueError):
-            module.validate_config(config)

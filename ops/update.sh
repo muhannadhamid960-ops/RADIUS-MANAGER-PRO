@@ -71,6 +71,9 @@ fi
 # Advance only when Git can perform a clean fast-forward; never rewrite the working tree or branch history.
 git -C "$APP_DIR" merge --ff-only origin/main
 
+# Retire only RMP-owned VPN services and controllers from older releases.
+bash "$APP_DIR/ops/remove-vpn-module.sh"
+
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"
 PYTHONPATH="$APP_DIR/backend" "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 nginx -t

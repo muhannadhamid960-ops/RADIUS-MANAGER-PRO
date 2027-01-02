@@ -27,6 +27,12 @@ jobs:
           bash -n ops/backup.sh
           bash -n ops/reset-admin-password.sh
           bash -n ops/update.sh
+          bash -n ops/remove-vpn-module.sh
+          grep -Fq remove-vpn-module.sh ops/update.sh
+          grep -Fq rmp-vpn-wireguard.service ops/remove-vpn-module.sh
+          grep -Fq rmp-accel-ppp-daemon.service ops/remove-vpn-module.sh
+          grep -Fq rmp-remote-port-forward-restore.service ops/remove-vpn-module.sh
+          ! grep -Eq 'iptables|nft|ufw|ip_forward|wg-quick|strongswan' ops/remove-vpn-module.sh
           bash -n ops/install-updater.sh
           bash -n ops/tests/test-update-env.sh
       - name: Test updater production environment guard

@@ -12,7 +12,7 @@ from pathlib import Path
 
 CONFIG = Path("/etc/accel-ppp.conf")
 UNIT = "rmp-accel-ppp.service"
-ALLOWED = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart"}
+ALLOWED = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
 
 
 def run(args, check=True):
@@ -166,6 +166,10 @@ def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ALLOWED:
         raise SystemExit("Usage: rmp-vpn-accel-ppp {status|validate|apply|start|stop|restart|ipsec-status|ipsec-apply|ipsec-start|ipsec-stop|ipsec-restart}")
     action = sys.argv[1]
+    if action == "radius-restart":
+        run(["/usr/bin/systemctl", "restart", "freeradius.service"])
+        print("FreeRADIUS restarted to load SQL NAS clients.")
+        return
     if action.startswith("ipsec-"):
         handle_ipsec(action)
         return

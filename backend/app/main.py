@@ -1255,7 +1255,7 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
             raise HTTPException(503,"تعذر فك تشفير مفتاح IPsec")
         if len(shared_secret)<16 or any(ch in shared_secret for ch in "\n\r\\\""):
             raise HTTPException(422,"مفتاح IPsec يحتوي محارف غير مسموحة؛ استخدم 16 محرفاً أو أكثر دون أسطر أو اقتباس")
-        ipsec_config="\\n".join([
+        ipsec_config="\n".join([
             "config setup",
             "    uniqueids=no",
             "",
@@ -1276,7 +1276,7 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
             "    auto=add",
             ""
         ])
-        ipsec_secrets=': PSK "'+shared_secret+'"\\n'
+        ipsec_secrets=': PSK "'+shared_secret+'"\n'
     request_data={"action":"ipsec-"+action}
     if action=="apply":
         request_data["ipsec_config"]=ipsec_config
@@ -1285,14 +1285,14 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
             control.settimeout(100)
             control.connect("/run/rmp-vpn-accel-ppp.sock")
-            control.sendall((json.dumps(request_data)+"\\n").encode("utf-8"))
+            control.sendall((json.dumps(request_data)+"\n").encode("utf-8"))
             chunks=[]
             while True:
                 part=control.recv(8192)
                 if not part: break
                 chunks.append(part)
-                if b"\\n" in part: break
-        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+                if b"\n" in part: break
+        result=json.loads(b"".join(chunks).split(b"\n",1)[0].decode("utf-8"))
     except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
         raise HTTPException(503,"مدير IPsec غير مثبت أو مقبس التحكم غير متاح")
     if not result.get("success"):
@@ -1304,9 +1304,9 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
         try:
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
                 control.settimeout(10);control.connect("/run/rmp-vpn-accel-ppp.sock")
-                control.sendall((json.dumps({"action":"status"})+"\\n").encode())
+                control.sendall((json.dumps({"action":"status"})+"\n").encode())
                 raw=control.recv(8192)
-            active=json.loads(raw.split(b"\\n",1)[0].decode()).get("output","")
+            active=json.loads(raw.split(b"\n",1)[0].decode()).get("output","")
             if active=="active":
                 raise HTTPException(409,"أوقف خادم L2TP أولاً قبل إيقاف IPsec")
         except HTTPException: raise

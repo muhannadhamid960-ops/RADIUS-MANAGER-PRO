@@ -152,7 +152,7 @@ def main():
         peers = []
         if result.returncode == 0:
             for line in result.stdout.splitlines()[1:]:
-                fields = line.split("\\t")
+                fields = line.split("\t")
                 if len(fields) != 8:
                     continue
                 public_key, _preshared_key, endpoint, allowed_ips, handshake, rx, tx, keepalive = fields

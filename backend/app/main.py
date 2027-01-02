@@ -2,6 +2,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 from typing import Generator
 import os
+import base64
 import hashlib
 import ipaddress
 import asyncio

@@ -2506,7 +2506,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
     if radius_required and radius_engine is None:
         raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ؛ لا يمكن إنشاء بيانات مصادقة SSTP أو NAS")
     try:
-        service=VpnProvisioningService(db,MikrotikRouter,key)
+        service=VpnProvisioningService(db,MikrotikRouter,key,VPNClient)
         vpn_ip=service.allocate_ip()
         pool=ipaddress.ip_network(settings.client_pool,strict=False)
         if ipaddress.ip_address(vpn_ip) not in pool:

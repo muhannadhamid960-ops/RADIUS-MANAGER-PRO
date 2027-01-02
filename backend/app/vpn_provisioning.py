@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import serialization
 
 
 class VpnProvisioningService:
-    VPN_NETWORK = ipaddress.ip_network("10.99.0.0/16")
+    VPN_NETWORK = ipaddress.ip_network("10.254.254.0/24")
     API_PORT_RANGE = range(20000, 30001)
     WINBOX_PORT_RANGE = range(30001, 40001)
 
@@ -25,7 +25,9 @@ class VpnProvisioningService:
         self.vpn_client_model = vpn_client_model
         self.fernet = Fernet(fernet_key.encode())
 
-    def allocate_ip(self) -> str:
+    def allocate_ip(self, network=None, gateway=None) -> str:
+        network = ipaddress.ip_network(network or self.VPN_NETWORK, strict=False)
+        gateway_ip = ipaddress.ip_address(gateway) if gateway else network.network_address + 1
         used = {
             str(row[0]) for row in self.db.query(self.router_model.vpn_ip)
             .filter(self.router_model.vpn_ip.isnot(None)).all()
@@ -35,8 +37,8 @@ class VpnProvisioningService:
                 str(row[0]) for row in self.db.query(self.vpn_client_model.tunnel_ip)
                 .filter(self.vpn_client_model.tunnel_ip.isnot(None)).all()
             )
-        for address in self.VPN_NETWORK.hosts():
-            if address in (self.VPN_NETWORK.network_address + 1, self.VPN_NETWORK.broadcast_address):
+        for address in network.hosts():
+            if address == gateway_ip or address == network.broadcast_address:
                 continue
             value = str(address)
             if value not in used:

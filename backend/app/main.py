@@ -141,6 +141,23 @@ class VPNClient(Base):
     status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class VPNServerSetting(Base):
+    __tablename__="vpn_server_settings"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    protocol:Mapped[str]=mapped_column(String(20),unique=True,index=True)
+    endpoint:Mapped[str]=mapped_column(String(255),default="")
+    listen_port:Mapped[int]=mapped_column(Integer)
+    server_interface:Mapped[str]=mapped_column(String(64))
+    client_pool:Mapped[str]=mapped_column(String(64))
+    dns_servers:Mapped[str]=mapped_column(String(128),default="1.1.1.1,8.8.8.8")
+    mtu:Mapped[int]=mapped_column(Integer,default=1420)
+    domain:Mapped[str]=mapped_column(String(255),default="")
+    certificate_path:Mapped[str]=mapped_column(String(512),default="")
+    public_key:Mapped[str]=mapped_column(String(128),default="")
+    encrypted_private_key:Mapped[str]=mapped_column(String(4096),default="")
+    encrypted_secret:Mapped[str]=mapped_column(String(4096),default="")
+    updated_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),onupdate=lambda:datetime.now(timezone.utc))
+
 class SubscriberCredential(Base):
     __tablename__="subscriber_credentials"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
@@ -320,6 +337,18 @@ class VPNClientIn(BaseModel):
     username:str=Field(default="",max_length=64)
     password:str=Field(default="",max_length=128)
     ipsec_secret:str=Field(default="",max_length=128)
+
+class VPNServerSettingIn(BaseModel):
+    protocol:str=Field(pattern="^(wireguard|l2tp|sstp)$")
+    endpoint:str=Field(default="",max_length=255)
+    listen_port:int=Field(ge=1,le=65535)
+    server_interface:str=Field(min_length=9,max_length=64)
+    client_pool:str=Field(min_length=9,max_length=64)
+    dns_servers:str=Field(default="1.1.1.1,8.8.8.8",max_length=128)
+    mtu:int=Field(default=1420,ge=576,le=9000)
+    domain:str=Field(default="",max_length=255)
+    certificate_path:str=Field(default="",max_length=512)
+    shared_secret:str=Field(default="",max_length=128)
 
 class NASIn(BaseModel):
     ip_address:str=Field(min_length=3,max_length=45)
@@ -998,6 +1027,106 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         details=f"protocol={item.protocol};router_id={item.router_id};tunnel_ip={item.tunnel_ip}"))
     db.delete(item);db.commit()
     return {"deleted":True,"client_id":client_id}
+
+def _validate_vpn_endpoint(value:str):
+    value=value.strip()
+    if not value:
+        return ""
+    if any(ch in value for ch in "/\\\\?#@ "):
+        raise HTTPException(422,"عنوان الخادم يجب أن يكون IP أو اسم نطاق فقط")
+    try:
+        ipaddress.ip_address(value)
+        return value
+    except ValueError:
+        if len(value)>253 or not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",value):
+            raise HTTPException(422,"اسم نطاق الخادم غير صالح")
+        return value.lower()
+
+def _vpn_server_public(item:VPNServerSetting):
+    return {"protocol":item.protocol,"endpoint":item.endpoint,"listen_port":item.listen_port,
+            "server_interface":item.server_interface,"client_pool":item.client_pool,
+            "dns_servers":item.dns_servers,"mtu":item.mtu,"domain":item.domain,
+            "certificate_path":item.certificate_path,"public_key":item.public_key,
+            "service_state":"not_installed_or_unverified","updated_at":item.updated_at.isoformat() if item.updated_at else None}
+
+@app.get("/api/vpn/server-settings/{protocol}")
+def get_vpn_server_settings(protocol:str,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    if protocol not in {"wireguard","l2tp","sstp"}:
+        raise HTTPException(422,"بروتوكول VPN غير صالح")
+    item=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
+    if item is None:
+        defaults={"wireguard":(51820,"10.200.0.1/24","10.200.0.0/24",1420),
+                  "l2tp":(1701,"10.201.0.1/24","10.201.0.0/24",1400),
+                  "sstp":(443,"10.202.0.1/24","10.202.0.0/24",1400)}
+        port,interface,pool,mtu=defaults[protocol]
+        return {"protocol":protocol,"endpoint":"","listen_port":port,"server_interface":interface,
+                "client_pool":pool,"dns_servers":"1.1.1.1,8.8.8.8","mtu":mtu,"domain":"",
+                "certificate_path":"","public_key":"","service_state":"not_configured"}
+    return _vpn_server_public(item)
+
+@app.put("/api/vpn/server-settings/{protocol}")
+def save_vpn_server_settings(protocol:str,payload:VPNServerSettingIn,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    if protocol not in {"wireguard","l2tp","sstp"} or payload.protocol!=protocol:
+        raise HTTPException(422,"بروتوكول VPN غير متطابق")
+    endpoint=_validate_vpn_endpoint(payload.endpoint)
+    try:
+        interface=ipaddress.ip_interface(payload.server_interface.strip())
+        pool=ipaddress.ip_network(payload.client_pool.strip(),strict=False)
+        if interface.version!=4 or pool.version!=4 or interface.ip not in pool or interface.ip==pool.network_address or interface.ip==pool.broadcast_address:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422,"عنوان الخادم ومجال العملاء يجب أن يكونا IPv4 متوافقين ضمن الشبكة نفسها")
+    dns=[]
+    for value in payload.dns_servers.split(","):
+        try:
+            dns.append(str(ipaddress.ip_address(value.strip())))
+        except ValueError:
+            raise HTTPException(422,"عناوين DNS يجب أن تكون عناوين IP مفصولة بفواصل")
+    if not dns or len(dns)>4:
+        raise HTTPException(422,"حدد من 1 إلى 4 عناوين DNS")
+    if protocol=="sstp" and (not payload.domain.strip() or not payload.certificate_path.strip()):
+        raise HTTPException(422,"SSTP يتطلب اسم نطاق ومسار شهادة TLS قبل الحفظ")
+    if protocol=="l2tp" and len(payload.shared_secret)<16:
+        raise HTTPException(422,"مفتاح IPsec المشترك يجب ألا يقل عن 16 حرفاً")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key:
+        raise HTTPException(503,"مفتاح التشفير RADIUS_FERNET_KEY غير مهيأ")
+    item=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
+    public_key=""
+    encrypted_private=""
+    encrypted_secret=""
+    if protocol=="wireguard":
+        if item and item.encrypted_private_key:
+            encrypted_private=item.encrypted_private_key
+            public_key=item.public_key
+        else:
+            pair=x25519.X25519PrivateKey.generate()
+            private_raw=pair.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
+            public_raw=pair.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+            encrypted_private=Fernet(key.encode()).encrypt(base64.b64encode(private_raw)).decode()
+            public_key=base64.b64encode(public_raw).decode()
+    if protocol=="l2tp":
+        encrypted_secret=Fernet(key.encode()).encrypt(payload.shared_secret.encode()).decode()
+    if item is None:
+        item=VPNServerSetting(protocol=protocol,listen_port=payload.listen_port,server_interface=str(interface),
+            client_pool=str(pool),endpoint=endpoint,dns_servers=",".join(dns),mtu=payload.mtu,
+            domain=payload.domain.strip(),certificate_path=payload.certificate_path.strip(),
+            public_key=public_key,encrypted_private_key=encrypted_private,encrypted_secret=encrypted_secret)
+        db.add(item)
+    else:
+        item.endpoint=endpoint;item.listen_port=payload.listen_port;item.server_interface=str(interface)
+        item.client_pool=str(pool);item.dns_servers=",".join(dns);item.mtu=payload.mtu
+        item.domain=payload.domain.strip();item.certificate_path=payload.certificate_path.strip()
+        if protocol=="wireguard":
+            item.public_key=public_key;item.encrypted_private_key=encrypted_private
+        if protocol=="l2tp":
+            item.encrypted_secret=encrypted_secret
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.server_settings_saved",
+        target=protocol,details=f"port={item.listen_port};pool={item.client_pool}"))
+    db.commit();db.refresh(item)
+    return {**_vpn_server_public(item),"message":"تم حفظ إعدادات الخادم وتشفير الأسرار. لم يتم تثبيت الخدمة أو تشغيلها."}
 
 @app.get("/api/vpn/profiles")
 def list_vpn_profiles(db:Session=Depends(db_session)):

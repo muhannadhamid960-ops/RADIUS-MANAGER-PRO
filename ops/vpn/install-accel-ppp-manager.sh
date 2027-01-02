@@ -73,7 +73,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/etc/accel-ppp.conf /run
+ReadWritePaths=/etc /run
 UNIT
 
 systemctl daemon-reload

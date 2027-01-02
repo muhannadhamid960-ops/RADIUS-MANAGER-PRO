@@ -940,8 +940,6 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Framed-Pool',':=',:v)"),{"u":subscriber.username,"v":plan.framed_pool})
                 if plan.idle_timeout:
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Idle-Timeout',':=',:v)"),{"u":subscriber.username,"v":plan.idle_timeout})
-                if plan.session_timeout:
-                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:v)"),{"u":subscriber.username,"v":plan.session_timeout})
                 if plan.mikrotik_recv_limit_bytes:
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Recv-Limit',':=',:v)"),{"u":subscriber.username,"v":plan.mikrotik_recv_limit_bytes})
                 if plan.mikrotik_xmit_limit_bytes:
@@ -954,7 +952,8 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Framed-IP-Address',':=',:ip)"),{"u":subscriber.username,"ip":static_ip})
                 expiry=(datetime.combine(active_sub.end_date + timedelta(days=1),datetime.min.time(),tzinfo=timezone.utc)-datetime.now(timezone.utc)).total_seconds()
                 conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Expiration','==',:expiry)"),{"u":subscriber.username,"expiry":(active_sub.end_date + timedelta(days=1)).strftime("%b %d %Y 00:00:00")})
-                conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:seconds)"),{"u":subscriber.username,"seconds":max(1,int(expiry))})
+                session_limit=min(int(expiry),int(plan.session_timeout)) if plan.session_timeout else int(expiry)
+                conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:seconds)"),{"u":subscriber.username,"seconds":max(1,session_limit)})
 
 
 def _resync_saved_radius_credential(db:Session,subscriber:Subscriber):

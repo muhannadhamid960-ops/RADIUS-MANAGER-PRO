@@ -154,6 +154,7 @@ class VPNServerSetting(Base):
     mtu:Mapped[int]=mapped_column(Integer,default=1420)
     domain:Mapped[str]=mapped_column(String(255),default="")
     certificate_path:Mapped[str]=mapped_column(String(512),default="")
+    certificate_key_path:Mapped[str]=mapped_column(String(512),default="")
     public_key:Mapped[str]=mapped_column(String(128),default="")
     encrypted_private_key:Mapped[str]=mapped_column(String(4096),default="")
     encrypted_secret:Mapped[str]=mapped_column(String(4096),default="")
@@ -349,6 +350,7 @@ class VPNServerSettingIn(BaseModel):
     mtu:int=Field(default=1420,ge=576,le=9000)
     domain:str=Field(default="",max_length=255)
     certificate_path:str=Field(default="",max_length=512)
+    certificate_key_path:str=Field(default="",max_length=512)
     shared_secret:str=Field(default="",max_length=128)
 
 class NASIn(BaseModel):
@@ -1080,7 +1082,7 @@ def _vpn_server_public(item:VPNServerSetting):
     return {"protocol":item.protocol,"endpoint":item.endpoint,"listen_port":item.listen_port,
             "server_interface":item.server_interface,"client_pool":item.client_pool,
             "dns_servers":item.dns_servers,"mtu":item.mtu,"domain":item.domain,
-            "certificate_path":item.certificate_path,"public_key":item.public_key,
+            "certificate_path":item.certificate_path,"certificate_key_path":item.certificate_key_path,"public_key":item.public_key,
             "service_state":"not_installed_or_unverified","updated_at":item.updated_at.isoformat() if item.updated_at else None}
 
 @app.post("/api/vpn/server-actions/wireguard")
@@ -1305,8 +1307,11 @@ def save_vpn_server_settings(protocol:str,payload:VPNServerSettingIn,request:Req
         raise HTTPException(422,"حدد من 1 إلى 4 عناوين DNS")
     if protocol=="sstp":
         _validate_vpn_endpoint(payload.domain)
-        if not payload.certificate_path.startswith("/") or any(ch in payload.certificate_path for ch in "\n\r;") or ".." in payload.certificate_path.split("/"):
-            raise HTTPException(422,"مسار شهادة SSTP يجب أن يكون مساراً مطلقاً وآمناً على Ubuntu")
+        for cert_path in (payload.certificate_path,payload.certificate_key_path):
+            if not cert_path.startswith("/") or any(ch in cert_path for ch in "\n\r;") or ".." in cert_path.split("/"):
+                raise HTTPException(422,"مسارا شهادة ومفتاح SSTP يجب أن يكونا مسارين مطلقين وآمنين على Ubuntu")
+        if not payload.certificate_key_path:
+            raise HTTPException(422,"مسار المفتاح الخاص لشهادة SSTP مطلوب")
     if protocol=="l2tp" and len(payload.shared_secret)<16:
         raise HTTPException(422,"مفتاح IPsec المشترك يجب ألا يقل عن 16 حرفاً")
     key=os.getenv("RADIUS_FERNET_KEY","")
@@ -1331,13 +1336,13 @@ def save_vpn_server_settings(protocol:str,payload:VPNServerSettingIn,request:Req
     if item is None:
         item=VPNServerSetting(protocol=protocol,listen_port=payload.listen_port,server_interface=str(interface),
             client_pool=str(pool),endpoint=endpoint,dns_servers=",".join(dns),mtu=payload.mtu,
-            domain=payload.domain.strip(),certificate_path=payload.certificate_path.strip(),
+            domain=payload.domain.strip(),certificate_path=payload.certificate_path.strip(),certificate_key_path=payload.certificate_key_path.strip(),
             public_key=public_key,encrypted_private_key=encrypted_private,encrypted_secret=encrypted_secret)
         db.add(item)
     else:
         item.endpoint=endpoint;item.listen_port=payload.listen_port;item.server_interface=str(interface)
         item.client_pool=str(pool);item.dns_servers=",".join(dns);item.mtu=payload.mtu
-        item.domain=payload.domain.strip();item.certificate_path=payload.certificate_path.strip()
+        item.domain=payload.domain.strip();item.certificate_path=payload.certificate_path.strip();item.certificate_key_path=payload.certificate_key_path.strip()
         if protocol=="wireguard":
             item.public_key=public_key;item.encrypted_private_key=encrypted_private
         if protocol=="l2tp":

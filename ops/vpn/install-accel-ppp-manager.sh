@@ -18,12 +18,13 @@ install -d -o root -g root -m 0755 /var/log/accel-ppp /var/lib/accel-ppp
 cat > /etc/systemd/system/rmp-accel-ppp-daemon.service <<'UNIT'
 [Unit]
 Description=RADIUS MANAGER PRO ACCEL-PPP VPN Server
-After=network-online.target freeradius.service
+After=network-online.target freeradius.service strongswan-starter.service
 Wants=network-online.target
 Requires=freeradius.service
 
 [Service]
 Type=simple
+ExecStartPre=/usr/local/sbin/rmp-vpn-accel-ppp prestart
 ExecStart=/usr/sbin/accel-pppd -c /etc/accel-ppp.conf
 Restart=on-failure
 RestartSec=5

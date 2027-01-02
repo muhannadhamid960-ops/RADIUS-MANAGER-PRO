@@ -98,3 +98,19 @@ def test_remote_forward_can_disable_only_winbox_rules():
     joined = repr(planned)
     assert "24567" in joined and "8728" in joined
     assert "34567" not in joined and "8291" not in joined
+
+
+def test_remote_forward_can_update_winbox_state_without_orphan_rules(tmp_path, monkeypatch):
+    manager.STATE = tmp_path / "active.json"
+    installed = []
+    removed = []
+    monkeypatch.setattr(manager, "install_rules", lambda planned: installed.append(planned))
+    monkeypatch.setattr(manager, "remove_rules", lambda planned: removed.append(planned) or len(planned))
+    manager.change("activate", valid_request())
+    updated = valid_request()
+    updated["winbox_enabled"] = False
+    result = manager.change("activate", updated)
+    assert result["active"] is True
+    assert len(removed) == 1 and len(removed[0]) == 8
+    assert len(installed) == 2 and len(installed[1]) == 4
+    assert manager.load_state()[0]["winbox_enabled"] is False

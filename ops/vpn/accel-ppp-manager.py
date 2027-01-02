@@ -12,7 +12,7 @@ from pathlib import Path
 
 CONFIG = Path("/etc/accel-ppp.conf")
 UNIT = "rmp-accel-ppp-daemon.service"
-ALLOWED = {"status", "validate", "prestart", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
+ALLOWED = {"status", "protocols", "validate", "prestart", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
 
 
 def run(args, check=True):
@@ -172,6 +172,13 @@ def main():
         return
     if action.startswith("ipsec-"):
         handle_ipsec(action)
+        return
+    if action == "protocols":
+        if not CONFIG.is_file():
+            print("[]")
+        else:
+            report = validate_config()
+            print(__import__("json").dumps(report["protocols"]))
         return
     if action == "prestart":
         report = validate_config()

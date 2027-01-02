@@ -24,11 +24,13 @@ The VPN listeners are deliberately **not** started by installation or update. Cl
 
 ## WireGuard workflow
 
-1. Open VPN → WireGuard → Server.
-2. Save the endpoint, listen port, server interface and client pool.
-3. Register each MikroTik client (RouterOS 7+), then apply the generated server configuration.
-4. Start the service and verify its state. A successful apply is not proof that a peer has completed a handshake.
-5. Review the generated RouterOS command before running it on the intended router.
+1. Open VPN → WireGuard → Server. The server workspace is Arabic RTL and responsive on mobile and desktop.
+2. Save the endpoint, listen port, server interface and client address range. Saving stores settings only; it does not change the running service.
+3. Use **Apply settings to server** to validate and atomically write the root-owned `/etc/wireguard/wg0.conf`, then restart `wg-quick@wg0`. Confirm the restart prompt because existing tunnels may briefly disconnect.
+4. Use the enable switch to start or stop the service and inspect the reported service state. A successful apply is not proof that a peer has completed a handshake.
+5. Register each MikroTik client (RouterOS 7+), then review the generated RouterOS command before running it on the intended router.
+6. The dashboard exposes only the server public key. The private key remains encrypted in the database and is decrypted only by the backend when building the server configuration.
+7. **Regenerate keys** rotates the server keypair and records an audit event. This changes the server public key; update every client configuration and apply the new server configuration before expecting clients to reconnect.
 
 ## L2TP/IPsec workflow
 

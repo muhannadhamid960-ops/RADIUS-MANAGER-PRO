@@ -1205,21 +1205,24 @@ def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(
         return '"'+str(value).replace("\\","\\\\").replace('"','\\"')+'"'
     iface="rmp-"+item.protocol+"-"+str(item.id)
     if item.protocol=="wireguard":
-        script=(f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\n"
+        script=(f"/ip address remove [find interface={q(iface)}]\n"
+                f"/interface wireguard remove [find name={q(iface)}]\n"
+                f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\n"
                 f"/ip address add address={q(item.tunnel_ip+'/32')} interface={q(iface)}\n"
                 f"/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(server_ip+'/32')} persistent-keepalive=25")
         warning="تحقق من إضافة المفتاح العام للعميل إلى Peer الخادم وتطبيق إعداد WireGuard؛ عنوان الخادم داخل النفق مضاف إلى Allowed Address."
     elif item.protocol=="l2tp":
-        script=f"/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
+        script=f"/interface l2tp-client remove [find name={q(iface)}]\n/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
         warning="يجب تشغيل strongSwan وACCEL-PPP L2TP على الخادم قبل تنفيذ الأمر."
     else:
-        script=f"/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
+        script=f"/interface sstp-client remove [find name={q(iface)}]\n/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
         warning="تأكد من صلاحية شهادة TLS واسم النطاق الموثوق وتشغيل ACCEL-PPP SSTP."
     if item.client_type=="managed_nas":
         radius_secret=credentials.get("radius_secret","")
         if not radius_secret:
             raise HTTPException(409,"سر RADIUS الخاص بهذا الراوتر غير موجود؛ أعد إنشاء عميل Managed NAS")
-        script += ("\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+
+        script += ("\n/radius remove [find comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+"]"
+                   "\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+
                    " service=ppp,hotspot src-address="+q(item.tunnel_ip)+
                    " timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+
                    "\n/ppp aaa set use-radius=yes accounting=yes interim-update=5m"+

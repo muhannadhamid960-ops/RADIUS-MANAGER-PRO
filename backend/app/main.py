@@ -1087,7 +1087,7 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
             lines.extend(["","[Peer]","# Managed client "+str(client.id),
                           "PublicKey = "+client.client_public_key,
                           "AllowedIPs = "+str(address)+"/32"])
-        config_input="\\n".join(lines)+"\\n"
+        config_input="\n".join(lines)+"\n"
     try:
         result=subprocess.run(command,input=config_input,text=True,capture_output=True,timeout=90,
                               check=False,env={**os.environ,"PATH":"/usr/sbin:/usr/bin:/sbin:/bin"})
@@ -1141,7 +1141,7 @@ def preview_wireguard_server_config(request:Request,db:Session=Depends(db_sessio
         config_lines.extend(["","[Peer]","# "+peer["name"],
                              "PublicKey = "+peer["public_key"],
                              "AllowedIPs = "+peer["allowed_ips"]])
-    return {"protocol":"wireguard","interface":"wg0","config_preview":"\\n".join(config_lines),
+    return {"protocol":"wireguard","interface":"wg0","config_preview":"\n".join(config_lines),
             "private_key_included":False,"peer_count":len(peers),"peers":peers,
             "service_state":"not_installed_or_unverified",
             "notice":"معاينة فقط؛ المفتاح الخاص محجوب ولا يتم تطبيق الإعداد على النظام."}

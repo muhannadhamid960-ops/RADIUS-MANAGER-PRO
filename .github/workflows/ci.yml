@@ -40,10 +40,11 @@ jobs:
           grep -Fq 'bash "$APP_DIR/ops/vpn/install-accel-ppp.sh"' ops/update.sh
           grep -Fq 'strongswan-starter' ops/vpn/install-accel-ppp.sh
           grep -Fq "dpkg-query -W -f='\${Status}' strongswan-starter" ops/vpn/install-accel-ppp.sh
-          python -m py_compile ops/vpn/wireguard-manager.py ops/vpn/wireguard-control-server.py ops/vpn/test_wireguard_manager.py ops/vpn/accel-ppp-manager.py ops/vpn/accel-ppp-control-server.py ops/vpn/test_accel_ppp_manager.py ops/vpn/test_accel_ppp_control_server.py
+          python -m py_compile ops/vpn/wireguard-manager.py ops/vpn/wireguard-control-server.py ops/vpn/test_wireguard_manager.py ops/vpn/accel-ppp-manager.py ops/vpn/accel-ppp-control-server.py ops/vpn/test_accel_ppp_manager.py ops/vpn/test_accel_ppp_control_server.py ops/vpn/remote-port-forward-manager.py
           python ops/vpn/test_accel_ppp_manager.py
           python ops/vpn/test_accel_ppp_control_server.py
           python ops/vpn/test_wireguard_manager.py
+          python ops/vpn/test_remote_port_forward_manager.py
       - name: Test updater production environment guard
         run: sudo bash ops/tests/test-update-env.sh
       - name: Run installation preflight

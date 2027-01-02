@@ -1036,6 +1036,12 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert body["server_peer_status"]=="applied"
     assert "sstp-client" in body["routeros_script"]
     assert "verify-server-certificate=yes" in body["routeros_script"]
+    assert 'src-address="10.99.0.1/32"' in body["routeros_script"]
+    assert "RMP-VPN-MGMT" in body["routeros_script"]
+    assert "RMP-DENY-WAN-MGMT" not in body["routeros_script"]
+    assert "dst-port=8728,8291 action=drop" not in body["routeros_script"]
+    assert "/ip service set api address=" not in body["routeros_script"]
+    assert "/ip service set winbox address=" not in body["routeros_script"]
     assert applied==[{"action":"apply","protocol":"sstp"},{"action":"status","protocol":"sstp"},{"action":"restart","protocol":"sstp"}]
 
     with radius_test_engine.connect() as conn:
@@ -1138,6 +1144,9 @@ def test_remote_router_l2tp_ipsec_provision_registers_radius_and_script(monkeypa
     assert "l2tp-client" in body["routeros_script"]
     assert "use-ipsec=yes" in body["routeros_script"]
     assert "Strong-IPsec-Secret-123!" in body["routeros_script"]
+    assert 'src-address="10.254.253.1/32"' in body["routeros_script"]
+    assert "dst-port=8728,8291 action=drop" not in body["routeros_script"]
+    assert "/ip service set api address=" not in body["routeros_script"]
     assert ipsec_actions==[{"action":"apply"},{"action":"status"}]
     assert accel_actions==[{"action":"apply","protocol":"l2tp"},{"action":"status","protocol":"l2tp"},{"action":"restart","protocol":"l2tp"}]
     with radius_test_engine.connect() as conn:

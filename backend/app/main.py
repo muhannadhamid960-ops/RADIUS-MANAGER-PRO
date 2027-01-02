@@ -1573,7 +1573,15 @@ def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(
                 f"/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(server_ip+'/32')} persistent-keepalive=25")
         warning="تحقق من إضافة المفتاح العام للعميل إلى Peer الخادم وتطبيق إعداد WireGuard؛ عنوان الخادم داخل النفق مضاف إلى Allowed Address."
     elif item.protocol=="l2tp":
-        script=f"/interface l2tp-client remove [find name={q(iface)}]\n/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
+        ipsec_secret=credentials.get("ipsec_secret","")
+        if not ipsec_secret and settings.encrypted_secret:
+            try:
+                ipsec_secret=Fernet(key.encode()).decrypt(settings.encrypted_secret.encode()).decode("utf-8")
+            except (InvalidToken,UnicodeDecodeError):
+                raise HTTPException(503,"تعذر فك تشفير مفتاح IPsec المشترك")
+        if not ipsec_secret:
+            raise HTTPException(409,"مفتاح IPsec المشترك غير متوفر لهذا العميل")
+        script=f"/interface l2tp-client remove [find name={q(iface)}]\n/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(ipsec_secret)} profile=default-encryption add-default-route=no disabled=no"
         warning="يجب تشغيل strongSwan وACCEL-PPP L2TP على الخادم قبل تنفيذ الأمر."
     else:
         script=f"/interface sstp-client remove [find name={q(iface)}]\n/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"

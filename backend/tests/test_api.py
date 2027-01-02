@@ -1367,3 +1367,7 @@ def test_remote_l2tp_onboarding_uses_l2tp_ipsec_and_registers_ppp_credentials(mo
     assert checks[0][1]=="Cleartext-Password"
     assert len(replies)==1 and replies[0][1]=="Framed-IP-Address"
     assert replies[0][2]==body["vpn_ip"]
+    regenerated=client.get(f"/api/vpn/clients/{body['vpn_client_id']}/routeros-script",headers=headers)
+    assert regenerated.status_code==200,regenerated.text
+    assert "use-ipsec=yes" in regenerated.json()["routeros_script"]
+    assert "ipsec-secret=" in regenerated.json()["routeros_script"]

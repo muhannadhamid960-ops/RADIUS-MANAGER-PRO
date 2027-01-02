@@ -2505,6 +2505,23 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
     radius_required=payload.protocol=="sstp" or payload.client_type=="managed_nas"
     if radius_required and radius_engine is None:
         raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ؛ لا يمكن إنشاء بيانات مصادقة SSTP أو NAS")
+    radius_inserted=False
+    credentials={}
+    radius_secret=""
+    vpn_ip=""
+    vpn_client=None
+    def rollback_radius_records():
+        if not radius_inserted or radius_engine is None:
+            return
+        with radius_engine.begin() as conn:
+            if payload.protocol=="sstp" and credentials:
+                conn.execute(text("DELETE FROM radcheck WHERE username=:username AND attribute='Cleartext-Password' AND value=:password"),
+                    {"username":credentials.get("username",""),"password":credentials.get("password","")})
+                conn.execute(text("DELETE FROM radreply WHERE username=:username AND attribute='Framed-IP-Address' AND value=:ip"),
+                    {"username":credentials.get("username",""),"ip":vpn_ip})
+            if payload.client_type=="managed_nas":
+                conn.execute(text("DELETE FROM nas WHERE nasname=:ip AND description=:description"),
+                    {"ip":vpn_ip,"description":"RMP VPN Client "+str(vpn_client.id if vpn_client else "")})
     try:
         service=VpnProvisioningService(db,MikrotikRouter,key,VPNClient)
         vpn_ip=service.allocate_ip()
@@ -2518,7 +2535,6 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
             raise HTTPException(409,"احفظ عنوان IP العام أو اسم نطاق خادم VPN قبل تجهيز الراوتر")
         if payload.protocol=="sstp" and (not settings.domain or not settings.certificate_path or not settings.certificate_key_path):
             raise HTTPException(409,"أكمل إعداد نطاق وشهادة SSTP ومفتاحها الخاص أولاً")
-        credentials={}
         client_public=""
         if payload.protocol=="wireguard":
             private_key,client_public=service.generate_wireguard_keys()
@@ -2558,6 +2574,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                     if exists:
                         raise HTTPException(409,"عنوان VPN مسجل مسبقاً في FreeRADIUS")
                     conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),{"ip":vpn_ip,"short":"rmp-router-"+str(router.id),"secret":radius_secret,"description":"RMP VPN Client "+str(vpn_client.id)})
+            radius_inserted=True
         db.add(AuditEvent(actor=claims.get("sub","admin"),action="router.remote_vpn_provisioned",
             target=router.name,details=f"protocol={payload.protocol};vpn_ip={vpn_ip};api_port={api_port};winbox_port={winbox_port}"))
         db.commit()
@@ -2605,12 +2622,24 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
             "server_peer_status":server_peer_status,"message":"تم إنشاء بيانات الربط وتوليد الأمر. "+server_apply_message+" نفّذ الأمر على MikroTik بعد التأكد من حالة الخادم."}
     except HTTPException:
         db.rollback()
+        try:
+            rollback_radius_records()
+        except Exception:
+            raise HTTPException(503,"تعذر التراجع عن سجلات RADIUS بعد فشل تجهيز الراوتر؛ يلزم فحص FreeRADIUS")
         raise
     except IntegrityError:
         db.rollback()
+        try:
+            rollback_radius_records()
+        except Exception:
+            raise HTTPException(503,"تعذر التراجع عن سجلات RADIUS بعد تعارض التخصيص؛ يلزم فحص FreeRADIUS")
         raise HTTPException(409,"تعارض في تخصيص عنوان VPN أو أحد المنافذ؛ أعد المحاولة")
     except Exception as exc:
         db.rollback()
+        try:
+            rollback_radius_records()
+        except Exception:
+            raise HTTPException(503,"تعذر التراجع عن سجلات RADIUS بعد فشل تجهيز الراوتر؛ يلزم فحص FreeRADIUS") from exc
         raise HTTPException(503,"تعذر إكمال تجهيز VPN؛ لم يتم اعتماد الربط في قاعدة البيانات") from exc
 
 

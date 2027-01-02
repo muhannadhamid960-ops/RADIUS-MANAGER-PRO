@@ -1038,7 +1038,7 @@ def _validate_vpn_endpoint(value:str):
         ipaddress.ip_address(value)
         return value
     except ValueError:
-        if len(value)>253 or not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",value):
+        if len(value)>253 or not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*",value):
             raise HTTPException(422,"اسم نطاق الخادم غير صالح")
         return value.lower()
 

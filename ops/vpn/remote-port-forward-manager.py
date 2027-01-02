@@ -32,6 +32,8 @@ def validate(data):
     rid = data["router_id"]
     if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= 2147483647:
         raise ValueError("Invalid router id")
+    if not all(isinstance(data.get(field), str) for field in ("vpn_ip", "server_ip", "source_cidr")):
+        raise ValueError("VPN, gateway, and source addresses must be strings")
     peer = ipaddress.ip_address(data["vpn_ip"])
     gateway = ipaddress.ip_address(data["server_ip"])
     if peer.version != 4 or peer not in VPN_NET or peer == GATEWAY or gateway != GATEWAY:

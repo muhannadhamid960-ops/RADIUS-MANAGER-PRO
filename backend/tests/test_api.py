@@ -656,6 +656,18 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
     assert wg.encrypted_private_key
     assert wg.encrypted_private_key != saved.json()["public_key"]
     assert "private_key" not in saved.json()
+    old_public_key=wg.public_key
+    old_encrypted_private=wg.encrypted_private_key
+    regenerated=client.post("/api/vpn/server-settings/wireguard/regenerate-keys",headers=headers)
+    assert regenerated.status_code==200
+    assert regenerated.json()["success"] is True
+    assert regenerated.json()["public_key"] != old_public_key
+    assert "private_key" not in regenerated.json()
+    api.SessionLocal().expire_all()
+    refreshed_wg=api.SessionLocal().query(api.VPNServerSetting).filter_by(protocol="wireguard").one()
+    assert refreshed_wg.encrypted_private_key != old_encrypted_private
+    assert refreshed_wg.encrypted_private_key != refreshed_wg.public_key
+    assert client.post("/api/vpn/server-settings/wireguard/regenerate-keys").status_code==401
 
     l2tp=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
         "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,

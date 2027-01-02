@@ -984,6 +984,14 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     import app.main as api
     from sqlalchemy.pool import StaticPool
 
+    # Avoid stale SSTP client addresses from preceding integration tests.
+    with api.SessionLocal() as cleanup_db:
+        cleanup_db.query(api.VPNClient).filter_by(protocol="sstp").delete(synchronize_session=False)
+        cleanup_db.query(api.MikrotikRouter).filter_by(vpn_protocol="sstp").update(
+            {api.MikrotikRouter.vpn_protocol:None,api.MikrotikRouter.vpn_ip:None,api.MikrotikRouter.remote_forward_active:False},
+            synchronize_session=False
+        )
+        cleanup_db.commit()
     radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
     with radius_test_engine.begin() as conn:
         conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))

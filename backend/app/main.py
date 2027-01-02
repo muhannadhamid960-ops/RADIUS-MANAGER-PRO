@@ -142,6 +142,7 @@ class MikrotikRouter(Base):
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
+    remote_access_cidr:Mapped[str]=mapped_column(String(64),default="")
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))

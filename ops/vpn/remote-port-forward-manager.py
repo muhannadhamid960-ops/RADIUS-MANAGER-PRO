@@ -143,7 +143,11 @@ def change(action, data):
         return {"active": True, "rules_expected": len(planned)}
     removed = remove_rules(planned)
     entries = [item for item in load_state() if str(item.get("router_id")) != rid]
-    save_state(entries)
+    try:
+        save_state(entries)
+    except Exception:
+        install_rules(planned)
+        raise
     return {"active": False, "rules_removed": removed, "rules_expected": len(planned)}
 
 

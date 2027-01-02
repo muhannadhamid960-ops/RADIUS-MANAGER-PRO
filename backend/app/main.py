@@ -1083,8 +1083,9 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                 data["rx_bytes"]=sum((int(row.get("acctinputgigawords") or 0)<<32)+int(row.get("acctinputoctets") or 0) for row in sessions)
                 data["tx_bytes"]=sum((int(row.get("acctoutputgigawords") or 0)<<32)+int(row.get("acctoutputoctets") or 0) for row in sessions)
                 activity=[row.get("acctupdatetime") or row.get("acctstarttime") for row in sessions]
-                activity=[x for x in activity if x is not None]
-                data["last_activity"]=max(activity).isoformat() if activity else None
+                activity=[value for value in activity if value is not None]
+                latest_activity=max(activity,key=lambda value:value.isoformat() if hasattr(value,"isoformat") else str(value)) if activity else None
+                data["last_activity"]=latest_activity.isoformat() if hasattr(latest_activity,"isoformat") else (str(latest_activity) if latest_activity is not None else None)
                 details=[]
                 for row in sessions:
                     username=str(row.get("username") or "")

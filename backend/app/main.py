@@ -1376,7 +1376,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
             raise HTTPException(503,"تعذر تحديد بوابة VPN لإزالة قواعد الوصول البعيد؛ لم يتم حذف العميل")
         try:
             forward_gateway=str(ipaddress.ip_interface(server_settings.server_interface).ip)
-            _remote_port_forward_control("deactivate",router_record,forward_gateway,router_record.remote_access_cidr,router_record.remote_winbox_enabled)
+            _remote_port_forward_control("deactivate",router_record,forward_gateway,str(ipaddress.ip_network(server_settings.client_pool,strict=False)),router_record.remote_access_cidr,router_record.remote_winbox_enabled)
         except Exception as exc:
             raise HTTPException(503,"تعذر إزالة قواعد تحويل المنافذ؛ لم يتم حذف عميل VPN لتجنب ترك قواعد يتيمة") from exc
         router_record.remote_forward_active=False

@@ -67,6 +67,16 @@ fi
 
 git -C "$APP_DIR" checkout -B main origin/main
 git -C "$APP_DIR" reset --hard origin/main
+
+# Install/update the restricted WireGuard manager as part of every application update.
+# This installs tools and the local control socket only; it does not configure or start wg0.
+if [[ -x "$APP_DIR/ops/vpn/install-wireguard-manager.sh" ]]; then
+  bash "$APP_DIR/ops/vpn/install-wireguard-manager.sh"
+else
+  echo "WireGuard manager installer is missing from the checked-out release." >&2
+  exit 1
+fi
+
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"
 PYTHONPATH="$APP_DIR/backend" "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 nginx -t

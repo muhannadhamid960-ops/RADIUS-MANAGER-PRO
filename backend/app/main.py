@@ -90,6 +90,8 @@ class Subscriber(Base):
     username:Mapped[str]=mapped_column(String(64),unique=True,index=True)
     full_name:Mapped[str]=mapped_column(String(160))
     phone:Mapped[str]=mapped_column(String(32),default="")
+    calling_station_id:Mapped[str]=mapped_column(String(32),default="")
+    framed_ip_address:Mapped[str]=mapped_column(String(45),default="")
     active:Mapped[bool]=mapped_column(Boolean,default=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
@@ -106,6 +108,11 @@ class Plan(Base):
     monthly_quota_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
     fup_download_mbps:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
     fup_upload_mbps:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
+    mikrotik_address_list:Mapped[str]=mapped_column(String(64),default="")
+    framed_pool:Mapped[str]=mapped_column(String(64),default="")
+    idle_timeout:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
+    mikrotik_recv_limit_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
+    mikrotik_xmit_limit_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class Subscription(Base):
@@ -340,6 +347,8 @@ class SubscriberIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     full_name:str=Field(min_length=2,max_length=160)
     phone:str=Field(default="",max_length=32)
+    calling_station_id:str=Field(default="",max_length=32)
+    framed_ip_address:str=Field(default="",max_length=45)
 class SubscriberOut(SubscriberIn):
     model_config=ConfigDict(from_attributes=True)
     id:int
@@ -355,6 +364,11 @@ class PlanIn(BaseModel):
     monthly_quota_bytes:int=Field(default=0,ge=0,le=10**15)
     fup_download_mbps:int=Field(default=0,ge=0,le=100000)
     fup_upload_mbps:int=Field(default=0,ge=0,le=100000)
+    mikrotik_address_list:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.-]*$")
+    framed_pool:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.-]*$")
+    idle_timeout:int=Field(default=0,ge=0,le=604800)
+    mikrotik_recv_limit_bytes:int=Field(default=0,ge=0,le=10**15)
+    mikrotik_xmit_limit_bytes:int=Field(default=0,ge=0,le=10**15)
 class PlanOut(PlanIn):
     model_config=ConfigDict(from_attributes=True)
     id:int
@@ -422,6 +436,7 @@ class NASIn(BaseModel):
     ip_address:str=Field(min_length=3,max_length=45)
     shortname:str=Field(min_length=2,max_length=32)
     secret:str=Field(min_length=16,max_length=128)
+    vendor:str=Field(default="other",pattern="^(mikrotik|cisco|huawei|ubiquiti|other)$")
 
 class RadiusCredentialIn(BaseModel):
     password:str=Field(min_length=8,max_length=128)
@@ -815,9 +830,15 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
         Subscription.end_date>=date.today(),
     ).order_by(Subscription.end_date.desc()).first()
     with radius_engine.begin() as conn:
-        conn.execute(text("DELETE FROM radcheck WHERE username=:u AND attribute IN ('Cleartext-Password','Auth-Type','Expiration')"),{"u":subscriber.username})
+        conn.execute(text("DELETE FROM radcheck WHERE username=:u AND attribute IN ('Cleartext-Password','Auth-Type','Expiration','Calling-Station-Id')"),{"u":subscriber.username})
         conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Cleartext-Password',':=',:p)"),{"u":subscriber.username,"p":plain_password})
-        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute IN ('Mikrotik-Rate-Limit','Session-Timeout','WISPr-Bandwidth-Max-Up','WISPr-Bandwidth-Max-Down')"),{"u":subscriber.username})
+        if subscriber.calling_station_id:
+            mac=re.sub(r"[^0-9A-Fa-f]","",subscriber.calling_station_id).upper()
+            if len(mac)!=12:
+                raise HTTPException(422,"عنوان MAC للمشترك غير صالح")
+            normalized_mac=":".join(mac[i:i+2] for i in range(0,12,2))
+            conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Calling-Station-Id','==',:mac)"),{"u":subscriber.username,"mac":normalized_mac})
+        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute IN ('Mikrotik-Rate-Limit','Session-Timeout','WISPr-Bandwidth-Max-Up','WISPr-Bandwidth-Max-Down','Mikrotik-Address-List','Mikrotik-Recv-Limit','Mikrotik-Xmit-Limit','Framed-Pool','Framed-IP-Address','Idle-Timeout')"),{"u":subscriber.username})
         if not subscriber.active or active_sub is None:
             conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Auth-Type',':=','Reject')"),{"u":subscriber.username})
         else:
@@ -829,6 +850,22 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Rate-Limit',':=',:rate)"),{"u":subscriber.username,"rate":rate})
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'WISPr-Bandwidth-Max-Down',':=',:down),(:u,'WISPr-Bandwidth-Max-Up',':=',:up)"),
                     {"u":subscriber.username,"down":int(plan.download_mbps)*1000000,"up":int(plan.upload_mbps)*1000000})
+                if plan.mikrotik_address_list:
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Address-List',':=',:v)"),{"u":subscriber.username,"v":plan.mikrotik_address_list})
+                if plan.framed_pool:
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Framed-Pool',':=',:v)"),{"u":subscriber.username,"v":plan.framed_pool})
+                if plan.idle_timeout:
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Idle-Timeout',':=',:v)"),{"u":subscriber.username,"v":plan.idle_timeout})
+                if plan.mikrotik_recv_limit_bytes:
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Recv-Limit',':=',:v)"),{"u":subscriber.username,"v":plan.mikrotik_recv_limit_bytes})
+                if plan.mikrotik_xmit_limit_bytes:
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Xmit-Limit',':=',:v)"),{"u":subscriber.username,"v":plan.mikrotik_xmit_limit_bytes})
+                if subscriber.framed_ip_address:
+                    try:
+                        static_ip=str(ipaddress.ip_address(subscriber.framed_ip_address))
+                    except ValueError:
+                        raise HTTPException(422,"عنوان IP الثابت للمشترك غير صالح")
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Framed-IP-Address',':=',:ip)"),{"u":subscriber.username,"ip":static_ip})
                 expiry=(datetime.combine(active_sub.end_date + timedelta(days=1),datetime.min.time(),tzinfo=timezone.utc)-datetime.now(timezone.utc)).total_seconds()
                 conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Expiration','==',:expiry)"),{"u":subscriber.username,"expiry":(active_sub.end_date + timedelta(days=1)).strftime("%b %d %Y 00:00:00")})
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:seconds)"),{"u":subscriber.username,"seconds":max(1,int(expiry))})
@@ -1297,7 +1334,7 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
                                               {"ip":str(address)}).first()
                     if existing_nas:
                         raise HTTPException(409,"عنوان Tunnel IP مسجل مسبقاً كجهاز NAS في FreeRADIUS")
-                    conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),
+                    conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'mikrotik',:secret,:description)"),
                                  {"ip":str(address),"short":"rmp-vpn-"+str(item.id),
                                   "secret":radius_secret,"description":"RMP VPN Client "+str(item.id)})
             radius_inserted=True
@@ -1411,7 +1448,7 @@ def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(
         coa_port=_radius_coa_port()
         script += ("\n/radius remove [find comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+"]"
                    "\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+
-                   " service=ppp,hotspot src-address="+q(item.tunnel_ip)+
+                   " service=ppp,hotspot,login src-address="+q(item.tunnel_ip)+
                    " timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+
                    "\n/radius incoming set accept=yes port="+str(coa_port)+
                    "\n/ppp aaa set use-radius=yes accounting=yes interim-update=5m"+
@@ -1485,7 +1522,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
                         conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:username,'Framed-IP-Address',':=',:ip)"),
                                      {"username":credentials.get("username",""),"ip":item.tunnel_ip})
                     if item.client_type=="managed_nas":
-                        conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),
+                        conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'mikrotik',:secret,:description)"),
                                      {"ip":item.tunnel_ip,"short":"rmp-vpn-"+str(item.id),
                                       "secret":credentials.get("radius_secret",""),"description":"RMP VPN Client "+str(item.id)})
             except Exception:
@@ -2212,9 +2249,9 @@ def create_nas(payload:NASIn):
     with radius_engine.begin() as conn:
         existing=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip"),{"ip":ip}).first()
         if existing: raise HTTPException(409,"عنوان NAS مسجل مسبقاً")
-        result=conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,'RADIUS Manager Pro')"),{"ip":ip,"short":payload.shortname,"secret":payload.secret})
+        result=conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,:vendor,:secret,'RADIUS Manager Pro')"),{"ip":ip,"short":payload.shortname,"vendor":payload.vendor,"secret":payload.secret})
         nas_id=result.lastrowid
-    return {"id":nas_id,"nasname":ip,"shortname":payload.shortname,"type":"other","requires_radius_restart":True}
+    return {"id":nas_id,"nasname":ip,"shortname":payload.shortname,"type":payload.vendor,"requires_radius_restart":True}
 
 @app.get("/api/radius/sessions")
 def list_radius_sessions(request:Request,db:Session=Depends(db_session)):
@@ -2292,6 +2329,36 @@ async def disconnect_radius_user(username:str,request:Request,db:Session=Depends
     db.commit()
     return {"username":username,"sessions_found":len(rows),"disconnected":disconnected,"results":results}
 
+@app.get("/api/radius/auth-events")
+def radius_auth_events(request:Request,limit:int=100):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network","support"}:
+        raise HTTPException(403,"سجل محاولات المصادقة متاح للمدير والشبكة والدعم فقط")
+    if radius_engine is None:
+        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    limit=max(1,min(limit,500))
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("""SELECT id,username,reply,authdate,nasipaddress,
+            callingstationid,calledstationid FROM radpostauth
+            ORDER BY authdate DESC LIMIT :limit"""),{"limit":limit}).mappings().all()
+    return [dict(row) for row in rows]
+
+
+@app.get("/api/radius/groups")
+def radius_group_attributes(request:Request):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network"}:
+        raise HTTPException(403,"إدارة مجموعات RADIUS متاحة للمدير وفريق الشبكة فقط")
+    if radius_engine is None:
+        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("""SELECT 'check' AS kind,groupname,attribute,op,value
+            FROM radgroupcheck UNION ALL
+            SELECT 'reply' AS kind,groupname,attribute,op,value
+            FROM radgroupreply ORDER BY groupname,kind,attribute""")).mappings().all()
+    return [dict(row) for row in rows]
+
+
 @app.get("/api/radius/health")
 def radius_health():
     if radius_engine is None: return {"status":"not_configured"}
@@ -2311,7 +2378,18 @@ def list_subscribers(db:Session=Depends(db_session)):
 def create_subscriber(payload:SubscriberIn,db:Session=Depends(db_session)):
     if db.query(Subscriber).filter_by(username=payload.username).first():
         raise HTTPException(409,"اسم المستخدم موجود مسبقاً")
-    item=Subscriber(**payload.model_dump())
+    data=payload.model_dump()
+    if data.get("calling_station_id"):
+        mac=re.sub(r"[^0-9A-Fa-f]","",data["calling_station_id"]).upper()
+        if len(mac)!=12:
+            raise HTTPException(422,"عنوان MAC للمشترك غير صالح")
+        data["calling_station_id"]=":".join(mac[i:i+2] for i in range(0,12,2))
+    if data.get("framed_ip_address"):
+        try:
+            data["framed_ip_address"]=str(ipaddress.ip_address(data["framed_ip_address"]))
+        except ValueError:
+            raise HTTPException(422,"عنوان IP الثابت للمشترك غير صالح")
+    item=Subscriber(**data)
     db.add(item); db.commit(); db.refresh(item)
     return item
 
@@ -2682,7 +2760,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                     exists=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip LIMIT 1"),{"ip":vpn_ip}).first()
                     if exists:
                         raise HTTPException(409,"عنوان VPN مسجل مسبقاً في FreeRADIUS")
-                    conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),{"ip":vpn_ip,"short":"rmp-router-"+str(router.id),"secret":radius_secret,"description":"RMP VPN Client "+str(vpn_client.id)})
+                    conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'mikrotik',:secret,:description)"),{"ip":vpn_ip,"short":"rmp-router-"+str(router.id),"secret":radius_secret,"description":"RMP VPN Client "+str(vpn_client.id)})
             radius_inserted=True
         db.add(AuditEvent(actor=claims.get("sub","admin"),action="router.remote_vpn_provisioned",
             target=router.name,details=f"protocol={payload.protocol};vpn_ip={vpn_ip};api_port={api_port};winbox_port={winbox_port}"))
@@ -2722,7 +2800,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                  "\n/ip firewall filter add chain=input src-address="+q(server_ip+"/32")+" protocol=tcp dst-port=8728,8291 action=accept comment=RMP-VPN-MGMT place-before=0")
         if payload.client_type=="managed_nas":
             script+=("\n/radius remove [find comment="+q("RADIUS MANAGER PRO VPN "+str(vpn_client.id))+"]"
-                "\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+" service=ppp,hotspot src-address="+q(vpn_ip)+" timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(vpn_client.id))+
+                "\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+" service=ppp,hotspot,login src-address="+q(vpn_ip)+" timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(vpn_client.id))+
                 "\n/radius incoming set accept=yes port="+str(_radius_coa_port())+
                 "\n/ppp aaa set use-radius=yes accounting=yes interim-update=5m"+
                 "\n/ip hotspot profile set [find] use-radius=yes")

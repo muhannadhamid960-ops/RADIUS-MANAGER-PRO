@@ -323,7 +323,7 @@ class VPNProfileIn(BaseModel):
     interface_address:str=Field(default="",max_length=64)
     allowed_addresses:str=Field(default="0.0.0.0/0",max_length=255)
     server_public_key:str=Field(default="",max_length=128)
-    username:str=Field(default="",max_length=64)
+    username:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.@-]{2,64}$")
     password:str=Field(default="",max_length=128)
     ipsec_secret:str=Field(default="",max_length=128)
 

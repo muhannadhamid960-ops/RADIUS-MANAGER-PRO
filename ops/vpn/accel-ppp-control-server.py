@@ -40,7 +40,10 @@ def handle(conn):
         send(conn, {"success": False, "error": "Invalid or oversized request"})
         return
     try:
-        request = json.loads(bytes(raw).split(b"\n", 1)[0].decode("utf-8"))
+        line, trailing = bytes(raw).split(b"\n", 1)
+        if trailing.strip():
+            raise ValueError("Trailing request data")
+        request = strict_json_loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         send(conn, {"success": False, "error": "Invalid request"})
         return

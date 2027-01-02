@@ -945,6 +945,31 @@ def _resync_saved_radius_credential(db:Session,subscriber:Subscriber):
             raise HTTPException(503,"تم حفظ بيانات النظام، لكن مفتاح تشفير RADIUS غير مهيأ")
         password=Fernet(key.encode()).decrypt(record.encrypted_password.encode()).decode()
         _sync_radius_credential(db,subscriber,password)
+        active_sub=db.query(Subscription).filter(
+            Subscription.subscriber_id==subscriber.id,
+            Subscription.status=="active",
+            Subscription.start_date<=date.today(),
+            Subscription.end_date>=date.today()
+        ).order_by(Subscription.end_date.desc(),Subscription.id.desc()).first()
+        if not subscriber.active:
+            if shutil.which("radclient") is None and radius_engine is not None:
+                raise HTTPException(503,"تم تحديث حالة RADIUS، لكن أداة radclient غير مثبتة لإرسال Disconnect")
+            outcome=_disconnect_radius_username(subscriber.username)
+            if outcome.get("sent",0)>0 and outcome.get("acknowledged",0)!=outcome.get("sent",0):
+                raise HTTPException(502,"تم تحديث سياسة RADIUS إلى Reject، لكن بعض طلبات Disconnect لم تحصل على ACK")
+        elif active_sub is not None:
+            plan=db.get(Plan,active_sub.plan_id)
+            if plan is not None and plan.active:
+                rate=f"{plan.upload_mbps}M/{plan.download_mbps}M"
+                outcome=_send_radius_coa_username(subscriber.username,{
+                    "Mikrotik-Rate-Limit":rate,
+                    "WISPr-Bandwidth-Max-Down":str(int(plan.download_mbps)*1000000),
+                    "WISPr-Bandwidth-Max-Up":str(int(plan.upload_mbps)*1000000)
+                })
+                if outcome.get("errors") and any("unavailable" in str(error).lower() for error in outcome["errors"]):
+                    raise HTTPException(503,"تم تحديث radreply لكن تعذر تشغيل CoA؛ تحقق من radclient واتصال قاعدة RADIUS")
+                if outcome.get("sent",0)>0 and outcome.get("acknowledged",0)!=outcome.get("sent",0):
+                    raise HTTPException(502,"تم تحديث radreply لكن لم تؤكد جميع أجهزة NAS تطبيق السرعة عبر CoA")
         return True
     except HTTPException:
         raise
@@ -2474,6 +2499,42 @@ def create_plan(payload:PlanIn,db:Session=Depends(db_session)):
     item=Plan(**payload.model_dump())
     db.add(item); db.commit(); db.refresh(item)
     return item
+
+@app.put("/api/plans/{plan_id}",response_model=PlanOut)
+def update_plan(plan_id:int,payload:PlanIn,request:Request,db:Session=Depends(db_session)):
+    claims=_finance_claims(request)
+    plan=db.query(Plan).filter_by(id=plan_id).with_for_update().first()
+    if plan is None:
+        raise HTTPException(404,"الباقة غير موجودة")
+    duplicate=db.query(Plan.id).filter(Plan.name==payload.name,Plan.id!=plan_id).first()
+    if duplicate:
+        raise HTTPException(409,"اسم الباقة مستخدم في باقة أخرى")
+    for key,value in payload.model_dump().items():
+        setattr(plan,key,value)
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="plan.updated",target=str(plan_id),
+        details=f"plan={payload.name}; download={payload.download_mbps}; upload={payload.upload_mbps}"))
+    db.commit()
+    db.refresh(plan)
+    active=db.query(Subscription).filter(
+        Subscription.plan_id==plan_id,Subscription.status=="active",
+        Subscription.start_date<=date.today(),Subscription.end_date>=date.today()
+    ).order_by(Subscription.id.desc()).all()
+    seen=set()
+    sync_results=[]
+    for subscription in active:
+        if subscription.subscriber_id in seen:
+            continue
+        seen.add(subscription.subscriber_id)
+        subscriber=db.get(Subscriber,subscription.subscriber_id)
+        if subscriber is None or not subscriber.active:
+            continue
+        try:
+            result=_resync_saved_radius_credential(db,subscriber)
+            sync_results.append({"subscriber_id":subscriber.id,"success":bool(result)})
+        except HTTPException as exc:
+            sync_results.append({"subscriber_id":subscriber.id,"success":False,"detail":exc.detail})
+    return plan
+
 
 @app.get("/api/subscriptions",response_model=list[SubscriptionOut])
 def list_subscriptions(db:Session=Depends(db_session)):

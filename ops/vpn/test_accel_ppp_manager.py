@@ -44,6 +44,21 @@ class AccelManagerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "0600"):
                 module.validate_config()
 
+    def test_rejects_sstp_certificate_outside_trusted_directories(self):
+        cert = self.write_config("dummy certificate")
+        key = self.write_config("dummy private key")
+        config = self.write_config(
+            "[modules]\nsstp\nradius\nauth_mschap_v2\nippool\n"
+            "[radius]\nserver=127.0.0.1,a-strong-secret-123,auth-port=1812,acct-port=1813,req-limit=50\n"
+            "[sstp]\nport=443\nssl-protocol=tls1.2,tls1.3\n"
+            "ssl-pemfile=" + str(cert) + "\nssl-keyfile=" + str(key) + "\n"
+            "[ip-pool]\ngw-ip-address=10.201.0.1\n10.201.0.3-10.201.0.254,rmp_sstp\n"
+        )
+        os.chmod(key, 0o600)
+        with patch.object(module, "CONFIG", config):
+            with self.assertRaisesRegex(ValueError, "داخل /etc/ssl أو /etc/letsencrypt"):
+                module.validate_config()
+
     def valid_ipsec_config(self):
         return """config setup
     uniqueids=no

@@ -1037,6 +1037,8 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
                         raise HTTPException(409,"اسم مستخدم VPN موجود مسبقاً في FreeRADIUS")
                     conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:username,'Cleartext-Password',':=',:password)"),
                                  {"username":payload.username.strip(),"password":payload.password})
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:username,'Framed-IP-Address',':=',:ip)"),
+                                 {"username":payload.username.strip(),"ip":str(address)})
                 if payload.client_type=="managed_nas":
                     existing_nas=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip LIMIT 1"),
                                               {"ip":str(address)}).first()
@@ -1061,6 +1063,8 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
                     if payload.protocol in {"l2tp","sstp"}:
                         conn.execute(text("DELETE FROM radcheck WHERE username=:username AND attribute='Cleartext-Password' AND value=:password"),
                                      {"username":payload.username.strip(),"password":payload.password})
+                        conn.execute(text("DELETE FROM radreply WHERE username=:username AND attribute='Framed-IP-Address' AND value=:ip"),
+                                     {"username":payload.username.strip(),"ip":str(address)})
                     if payload.client_type=="managed_nas":
                         conn.execute(text("DELETE FROM nas WHERE nasname=:ip AND description=:description"),
                                      {"ip":str(address),"description":"RMP VPN Client "+str(item.id)})

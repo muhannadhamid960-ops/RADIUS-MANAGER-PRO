@@ -1,34 +1,65 @@
-# مدير WireGuard المركزي
+# VPN Server Management — RADIUS MANAGER PRO
 
-هذه المرحلة تضيف مدير خدمة محدود الصلاحيات لخادم WireGuard على Ubuntu.
+RADIUS MANAGER PRO is the central Ubuntu VPN server. MikroTik routers connect outward as VPN clients.
 
-## التثبيت
+## Supported server components
 
-بعد نشر تحديث RADIUS MANAGER PRO على الخادم:
+- **WireGuard** — managed by the restricted root-owned Unix-socket controller. The API generates the server configuration from encrypted database keys and registered peers.
+- **L2TP/IPsec** — ACCEL-PPP provides L2TPv2 and RADIUS PPP authentication/accounting; strongSwan provides the separate IKEv1 transport-mode IPsec layer.
+- **SSTP** — ACCEL-PPP provides SSTP over TLS. The certificate chain and private key are configured as separate existing files.
 
-```bash
-sudo bash /opt/radius-manager-pro/ops/vpn/install-wireguard-manager.sh
-```
+The ACCEL-PPP and strongSwan controllers accept only fixed allowlisted actions. API-to-root communication uses a local Unix socket owned by root and group `www-data`; no general sudo or shell command is exposed.
 
-يثبت المثبّت `wireguard-tools` ومدير التحكم المحلي عبر Unix socket، ويشغّل socket فقط. لا ينشئ نفقاً ولا يفتح منافذ UFW أو AWS Security Group.
+## Installation and update
 
-## التشغيل من لوحة النظام
+The normal installer and updater install:
+- `wireguard-tools` and the WireGuard control socket;
+- ACCEL-PPP 1.14.0 and its restricted service/controller;
+- strongSwan starter packages and the ACCEL-PPP control socket;
+- `iputils-ping`.
 
-1. افتح VPN ثم WireGuard ثم Server.
-2. احفظ عنوان الخادم والمنفذ وشبكة النفق.
-3. أضف عملاء MikroTik WireGuard من تبويب Clients (يتطلب RouterOS 7 أو أحدث).
-4. استخدم «تطبيق الإعدادات وتشغيل النفق» لإنشاء `/etc/wireguard/wg0.conf` وإعادة تشغيل الخدمة.
-5. تحقق من الحالة من زر «التحقق من حالة الخدمة».
+The RADIUS setup provisions a dedicated strong random secret for the existing IPv4 localhost FreeRADIUS client and stores it in the root-only environment file as `RMP_ACCEL_RADIUS_SECRET`. The secret is not displayed in the dashboard. The update path provisions it once on older installations that do not yet have it.
 
-## حدود الأمان
+The VPN listeners are deliberately **not** started by installation or update. No UFW rules, AWS Security Group rules, IP forwarding, routes, or NAT rules are changed automatically.
 
-- لا يسمح مدير root إلا بتوجيهات WireGuard المحددة، ويرفض `PostUp` و`PostDown` وأي توجيه قد ينفذ أوامر shell.
-- ملف `wg0.conf` ينشأ بصلاحية root وقراءة/كتابة للمالك فقط.
-- الاتصال بين API ومدير root يتم عبر socket محلي بصلاحية root:www-data، دون sudo عام أو أوامر shell قادمة من API.
-- المفتاح الخاص لا يعاد إلى واجهة المتصفح؛ يمر عبر socket المحلي إلى المدير فقط.
-- لا يفتح المثبّت منفذ UDP 51820. قبل فتحه، راجع قواعد AWS Security Group وعنوان الخادم العام وتأكد من عدم التأثير على SSH.
-- نجاح تطبيق الإعدادات لا يثبت أن MikroTik متصل؛ يجب التحقق من handshake وحركة البيانات في مرحلة المراقبة.
+## WireGuard workflow
 
-## ما لم يكتمل بعد
+1. Open VPN → WireGuard → Server.
+2. Save the endpoint, listen port, server interface and client pool.
+3. Register each MikroTik client (RouterOS 7+), then apply the generated server configuration.
+4. Start the service and verify its state. A successful apply is not proof that a peer has completed a handshake.
+5. Review the generated RouterOS command before running it on the intended router.
 
-هذه الآلية خاصة بـ WireGuard. تشغيل خوادم L2TP/IPsec وSSTP، إعداد شهادات SSTP، الربط التلقائي بـ FreeRADIUS، وقياسات handshake/traffic المباشرة مراحل مستقلة لم تكتمل بعد.
+## L2TP/IPsec workflow
+
+1. Open VPN → L2TP/IPsec → Server and save the server pool, endpoint, port and a strong shared IPsec secret.
+2. Apply the IPsec configuration, then start strongSwan.
+3. Apply the ACCEL-PPP L2TP configuration, then start L2TP. The API refuses to start/restart the L2TP listener unless strongSwan reports active.
+4. Generate the MikroTik L2TP client command and run it on the intended RouterOS device.
+
+The IPsec secret is encrypted in the application database and written to `/etc/ipsec.secrets` with mode 0600 only when the administrator applies IPsec settings. The L2TP daemon itself is not an IPsec implementation; both layers are required for L2TP/IPsec.
+
+## SSTP workflow
+
+1. Open VPN → SSTP → Server.
+2. Save the public domain, server interface/pool, the full-chain certificate path and its separate private-key path.
+3. Ensure both files already exist on Ubuntu and are readable by the ACCEL-PPP service.
+4. Apply the ACCEL-PPP SSTP configuration, then start the service.
+5. Generate the MikroTik SSTP client command.
+
+Certificate issuance and renewal are not automated yet. Use a trusted certificate authority and keep private-key permissions restricted.
+
+## Current limits — do not treat these as completed
+
+- The service controllers perform structural validation and safe file writes; they do not replace a real end-to-end MikroTik handshake test.
+- L2TP/IPsec and SSTP do not yet have full live client/session telemetry in the dashboard.
+- WireGuard handshake/byte-rate polling and scheduled ping history are not yet implemented; the existing Ping button is a manual reachability test and is separate from tunnel state.
+- `Managed NAS` and `Monitor only` are stored as client classifications, but automatic NAS enrollment, router polling, subscriber-session correlation and cleanup on client deletion still need implementation.
+- L2TP/IPsec and WireGuard require the relevant UDP ports to be allowed by the operator in the cloud firewall/security group and host firewall. SSTP requires TCP 443. Confirm existing SSH access before changing any firewall policy.
+
+## Security notes
+
+- Secrets are not returned in API responses or written to audit logs.
+- ACCEL-PPP config and strongSwan secrets files are written with restrictive permissions.
+- The service listeners are not enabled at boot by the installer.
+- Never expose `RMP_ACCEL_RADIUS_SECRET`, WireGuard private keys, or IPsec PSKs in support messages.

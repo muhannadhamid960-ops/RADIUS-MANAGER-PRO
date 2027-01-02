@@ -26,19 +26,20 @@ def run(args):
 
 
 def validate(data):
-    if not isinstance(data, dict) or set(data) not in ({"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}, {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr", "winbox_enabled"}):
+    if not isinstance(data, dict) or set(data) not in ({"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}, {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr", "winbox_enabled"}, {"router_id", "vpn_ip", "server_ip", "server_network", "api_port", "winbox_port", "source_cidr"}, {"router_id", "vpn_ip", "server_ip", "server_network", "api_port", "winbox_port", "source_cidr", "winbox_enabled"}):
         raise ValueError("Invalid port-forward request fields")
     rid = data["router_id"]
     if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= 2147483647:
         raise ValueError("Invalid router id")
-    if not all(isinstance(data.get(field), str) for field in ("vpn_ip", "server_ip", "source_cidr")):
+    if not all(isinstance(data.get(field), str) for field in ("vpn_ip", "server_ip", "source_cidr")) or ("server_network" in data and not isinstance(data["server_network"], str)):
         raise ValueError("VPN, gateway, and source addresses must be strings")
     peer = ipaddress.ip_address(data["vpn_ip"])
     gateway = ipaddress.ip_address(data["server_ip"])
     if peer.version != 4 or gateway.version != 4 or not gateway.is_private:
         raise ValueError("VPN peer or gateway address is outside the managed VPN network")
-    network = LEGACY_VPN_NET if gateway in LEGACY_VPN_NET else ipaddress.ip_network(f"{gateway}/24", strict=False)
-    if peer not in network or peer == gateway:
+    network = (ipaddress.ip_network(data["server_network"], strict=False) if data.get("server_network") else
+               LEGACY_VPN_NET if gateway in LEGACY_VPN_NET else ipaddress.ip_network(f"{gateway}/24", strict=False))
+    if gateway not in network or peer not in network or peer == gateway:
         raise ValueError("VPN peer or gateway address is outside the managed VPN network")
     api_port = data["api_port"]
     winbox_port = data["winbox_port"]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 CONFIG = Path("/etc/accel-ppp.conf")
 UNIT = "rmp-accel-ppp.service"
-ALLOWED = {"status", "validate", "apply", "start", "stop", "restart"}
+ALLOWED = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart"}
 
 
 def run(args, check=True):
@@ -70,12 +70,66 @@ def validate_config():
     return {"valid": True, "protocols": protocols, "radius_server_configured": True}
 
 
+def atomic_secret_file(path, content):
+    fd, temp_name = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent), text=True)
+    temp_path = Path(temp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+        os.chmod(path, 0o600)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def handle_ipsec(action):
+    unit = "strongswan-starter.service"
+    if action == "ipsec-status":
+        result = run(["/usr/bin/systemctl", "is-active", unit], check=False)
+        print(result.stdout.strip() or "inactive")
+        return
+    if action == "ipsec-apply":
+        try:
+            payload = __import__("json").loads(sys.stdin.read(32769))
+        except (ValueError, __import__("json").JSONDecodeError):
+            raise ValueError("بيانات إعداد IPsec غير صالحة.")
+        if not isinstance(payload, dict) or set(payload) != {"config", "secrets"}:
+            raise ValueError("حقول إعداد IPsec غير مكتملة.")
+        config, secrets = payload["config"], payload["secrets"]
+        if not isinstance(config, str) or len(config) > 16000 or not isinstance(secrets, str) or len(secrets) > 2048:
+            raise ValueError("حجم إعداد IPsec غير صالح.")
+        required = ("conn rmp-l2tp", "keyexchange=ikev1", "type=transport",
+                    "leftprotoport=17/1701", "rightprotoport=17/1701", "auto=add")
+        if any(token not in config for token in required) or "\\n" in config or "\\r" in config:
+            raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
+        if not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"') or "\\n" in secrets or "\\r" in secrets:
+            raise ValueError("ملف أسرار IPsec غير صالح.")
+        atomic_secret_file(Path("/etc/ipsec.conf"), config)
+        atomic_secret_file(Path("/etc/ipsec.secrets"), secrets)
+        print("L2TP/IPsec configuration files applied with root-only permissions.")
+        return
+    if action in {"ipsec-start", "ipsec-restart"}:
+        if not Path("/etc/ipsec.conf").is_file() or not Path("/etc/ipsec.secrets").is_file():
+            raise ValueError("يجب تطبيق إعدادات L2TP/IPsec أولاً.")
+        if Path("/etc/ipsec.secrets").stat().st_mode & 0o077:
+            raise ValueError("صلاحيات /etc/ipsec.secrets يجب أن تكون 0600.")
+    command = {"ipsec-start": "start", "ipsec-stop": "stop", "ipsec-restart": "restart"}[action]
+    run(["/usr/bin/systemctl", command, unit])
+    print("strongSwan " + command + " requested.")
+
+
 def main():
     if os.geteuid() != 0:
         raise SystemExit("This manager must run as root.")
     if len(sys.argv) != 2 or sys.argv[1] not in ALLOWED:
-        raise SystemExit("Usage: rmp-vpn-accel-ppp {status|validate|apply|start|stop|restart}")
+        raise SystemExit("Usage: rmp-vpn-accel-ppp {status|validate|apply|start|stop|restart|ipsec-status|ipsec-apply|ipsec-start|ipsec-stop|ipsec-restart}")
     action = sys.argv[1]
+    if action.startswith("ipsec-"):
+        handle_ipsec(action)
+        return
     if action == "status":
         result = run(["/usr/bin/systemctl", "is-active", UNIT], check=False)
         print(result.stdout.strip() or "inactive")

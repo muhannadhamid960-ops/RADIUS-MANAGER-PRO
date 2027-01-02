@@ -90,13 +90,15 @@ if re.search(r"(?m)^([ \t]*)secret[ \t]*=", block):
 else:
     block = block[:-1] + "    secret = " + secret + "\n}"
 updated = text[:start] + block + text[end:]
-mode = path.stat().st_mode & 0o777
+stat = path.stat()
+mode = stat.st_mode & 0o777
 fd, temp = tempfile.mkstemp(prefix=".clients.conf.", dir=str(path.parent), text=True)
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         stream.write(updated)
         stream.flush()
         os.fsync(stream.fileno())
+    os.chown(temp, stat.st_uid, stat.st_gid)
     os.chmod(temp, mode)
     os.replace(temp, path)
 finally:

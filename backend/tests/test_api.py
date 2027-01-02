@@ -781,3 +781,21 @@ def test_vpn_client_ping_endpoint(monkeypatch):
     assert live_item["tunnel_state"]=="online"
     assert live_item["rx_bytes"]==4096
     assert live_item["tx_bytes"]==2048
+
+def test_router_ppp_session_management_requires_network_authorization(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+
+    assert client.get("/api/routers/123/ppp-active").status_code==401
+    assert client.delete("/api/routers/123/ppp-active/%2AA").status_code==401
+
+    login=client.post("/api/login",json={
+        "username":"admin","password":"Test-Admin-Password-123!"
+    })
+    assert login.status_code==200
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    # Authenticated users still receive a normal not-found response for an unknown router.
+    assert client.get("/api/routers/999999/ppp-active",headers=headers).status_code==404
+    assert client.delete("/api/routers/999999/ppp-active/%2AA",headers=headers).status_code==404

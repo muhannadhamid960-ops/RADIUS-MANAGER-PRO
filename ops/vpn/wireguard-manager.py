@@ -62,7 +62,10 @@ def validate_config(data):
         target = interface_keys if section == "interface" else peers[-1]
         if key not in allowed or key in target or not value:
             raise ValueError("Unsupported, duplicate, or empty WireGuard directive")
-        target.add(key)
+        if section == "interface":
+            interface_keys.add(key)
+        else:
+            peers[-1][key] = value
         if section == "interface":
             if key == "Address":
                 for item in value.split(","):

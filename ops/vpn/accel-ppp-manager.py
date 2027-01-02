@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Guarded ACCEL-PPP service controller for RADIUS MANAGER PRO."""
+import configparser
+import ipaddress
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CONFIG = Path("/etc/accel-ppp.conf")
+UNIT = "rmp-accel-ppp.service"
+ALLOWED = {"status", "validate", "start", "stop", "restart"}
+
+
+def run(args, check=True):
+    return subprocess.run(args, check=check, text=True, capture_output=True,
+                          timeout=45, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                           "LANG": "C", "LC_ALL": "C"})
+
+
+def validate_config():
+    if not CONFIG.is_file():
+        raise ValueError("ملف /etc/accel-ppp.conf غير موجود؛ لم يتم إنشاء إعدادات VPN بعد.")
+    if CONFIG.stat().st_mode & 0o077:
+        raise ValueError("صلاحيات ملف إعداد ACCEL-PPP يجب أن تكون 0600 أو أكثر تقييداً.")
+    parser = configparser.ConfigParser(interpolation=None, strict=True, delimiters=("=",))
+    parser.optionxform = str
+    try:
+        with CONFIG.open(encoding="utf-8") as stream:
+            parser.read_file(stream)
+    except (OSError, configparser.Error) as exc:
+        raise ValueError("تعذر تحليل ملف ACCEL-PPP: " + str(exc))
+    modules = {line.strip() for line in parser.get("modules", "__unused__", fallback="").splitlines()}
+    # ConfigParser treats bare module names as options with empty values.
+    modules.update(parser.options("modules") if parser.has_section("modules") else set())
+    if "modules" not in parser or "radius" not in modules:
+        raise ValueError("قسم [modules] يجب أن يحمّل وحدة radius.")
+    if "radius" not in parser or not parser.get("radius", "server", fallback="").strip():
+        raise ValueError("يجب ضبط [radius] server بعنوان FreeRADIUS وسر مشترك.")
+    server = parser.get("radius", "server").strip()
+    if "testing123" in server:
+        raise ValueError("يُمنع استخدام سر FreeRADIUS الافتراضي testing123 في إعداد الإنتاج.")
+    protocols = []
+    for name in ("l2tp", "sstp"):
+        if parser.has_section(name):
+            protocols.append(name)
+    if not protocols:
+        raise ValueError("يجب تفعيل قسم [l2tp] أو [sstp] واحد على الأقل.")
+    if "auth_mschap_v2" not in modules:
+        raise ValueError("يجب تحميل auth_mschap_v2 لمصادقة MikroTik.")
+    for name in protocols:
+        section = parser[name]
+        port = section.get("port", "1701" if name == "l2tp" else "443")
+        if not port.isdigit() or not 1 <= int(port) <= 65535:
+            raise ValueError("منفذ " + name + " غير صالح.")
+        bind = section.get("bind", "").strip()
+        if bind:
+            try:
+                ipaddress.ip_address(bind)
+            except ValueError:
+                raise ValueError("عنوان bind في " + name + " يجب أن يكون IP.")
+        if name == "sstp":
+            pem = section.get("ssl-pemfile", "").strip()
+            key = section.get("ssl-keyfile", "").strip()
+            if not pem or not key or not Path(pem).is_file() or not Path(key).is_file():
+                raise ValueError("SSTP يتطلب ssl-pemfile و ssl-keyfile موجودين فعلياً.")
+            if "tls1.2" not in section.get("ssl-protocol", "tls1.2,tls1.3"):
+                raise ValueError("يجب تفعيل TLS 1.2 أو أحدث لشهادة SSTP.")
+    return {"valid": True, "protocols": protocols, "radius_server_configured": True}
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit("This manager must run as root.")
+    if len(sys.argv) != 2 or sys.argv[1] not in ALLOWED:
+        raise SystemExit("Usage: rmp-vpn-accel-ppp {status|validate|start|stop|restart}")
+    action = sys.argv[1]
+    if action == "status":
+        result = run(["/usr/bin/systemctl", "is-active", UNIT], check=False)
+        print(result.stdout.strip() or "inactive")
+        return
+    if action in {"validate", "start", "restart"}:
+        if not shutil.which("accel-pppd"):
+            raise ValueError("ACCEL-PPP غير مثبت.")
+        report = validate_config()
+        if action == "validate":
+            print("Configuration validated: " + ",".join(report["protocols"]))
+            return
+    run(["/usr/bin/systemctl", action, UNIT])
+    print("ACCEL-PPP " + action + " requested.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print("ACCEL-PPP manager error: " + str(exc), file=sys.stderr)
+        raise SystemExit(1)

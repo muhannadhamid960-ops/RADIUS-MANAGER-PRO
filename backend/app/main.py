@@ -2557,12 +2557,12 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                     {"ip":vpn_ip,"description":"RMP VPN Client "+str(vpn_client.id if vpn_client else "")})
     try:
         service=VpnProvisioningService(db,MikrotikRouter,key,VPNClient)
-        vpn_ip=service.allocate_ip()
+        server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
+        vpn_ip=service.allocate_ip(settings.client_pool,server_ip)
         pool=ipaddress.ip_network(settings.client_pool,strict=False)
         if ipaddress.ip_address(vpn_ip) not in pool:
-            raise HTTPException(409,"مجال العملاء في إعدادات الخادم لا يتضمن مجال التخصيص 10.99.0.0/16")
+            raise HTTPException(409,"تعذر تخصيص عنوان من مجال العملاء المحفوظ لخادم VPN")
         api_port,winbox_port=service.allocate_ports()
-        server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
         endpoint=_validate_vpn_endpoint(settings.endpoint)
         if not endpoint:
             raise HTTPException(409,"احفظ عنوان IP العام أو اسم نطاق خادم VPN قبل تجهيز الراوتر")

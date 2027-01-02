@@ -3625,6 +3625,8 @@ async def _subscriber_fup_loop():
                             {"u":subscriber.username,"rate":rate,"down":down*1000000,"up":up*1000000})
                     attributes={"Mikrotik-Rate-Limit":rate,"WISPr-Bandwidth-Max-Down":str(down*1000000),"WISPr-Bandwidth-Max-Up":str(up*1000000)}
                     outcome=_send_radius_coa_username(subscriber.username,attributes)
+                    if outcome.get("errors") and any("unavailable" in str(error).lower() for error in outcome["errors"]):
+                        continue
                     if outcome["sent"]==0 or outcome["acknowledged"]==outcome["sent"]:
                         subscription.fup_applied=apply_fup
                         subscription.fup_updated_at=now.replace(tzinfo=None)

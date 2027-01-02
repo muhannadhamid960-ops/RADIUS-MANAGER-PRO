@@ -122,7 +122,7 @@ def validate_ipsec_payload(config, secrets):
     ]
     if not isinstance(config, str) or len(config) > 16000 or config.splitlines() != expected:
         raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
-    if not isinstance(secrets, str) or not re.fullmatch(r': PSK "[A-Za-z0-9._!@#$%^&*()+,=-]{16,128}"\\n?', secrets):
+    if not isinstance(secrets, str) or not re.fullmatch(r': PSK "[A-Za-z0-9._!@#$%^&*()+,=-]{16,128}"\n?', secrets):
         raise ValueError("ملف أسرار IPsec غير صالح.")
     return True
 

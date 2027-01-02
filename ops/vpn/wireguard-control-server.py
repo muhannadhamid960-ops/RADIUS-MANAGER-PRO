@@ -11,6 +11,17 @@ HELPER = "/usr/local/sbin/rmp-vpn-wireguard"
 MAX_REQUEST = 131072
 
 
+def strict_json_loads(raw):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
 def response(conn, payload):
     conn.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode())
 
@@ -30,15 +41,19 @@ def handle(conn):
         return
     try:
         request = json.loads(bytes(raw).split(b"\n", 1)[0].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         response(conn, {"success": False, "error": "Invalid request"})
         return
     if not isinstance(request, dict) or set(request) - {"action", "config"}:
         response(conn, {"success": False, "error": "Unsupported request fields"})
         return
     action = request.get("action")
-    if action not in {"status", "peers", "start", "stop", "restart", "apply"}:
+    if not isinstance(action, str) or action not in {"status", "peers", "start", "stop", "restart", "apply"}:
         response(conn, {"success": False, "error": "Unsupported action"})
+        return
+    expected_fields = {"action", "config"} if action == "apply" else {"action"}
+    if set(request) != expected_fields:
+        response(conn, {"success": False, "error": "Request fields do not match action"})
         return
     if action == "apply":
         config = request.get("config")

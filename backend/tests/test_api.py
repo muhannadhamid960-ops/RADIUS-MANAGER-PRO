@@ -1122,3 +1122,46 @@ def test_reseller_voucher_radius_provisioning(monkeypatch):
     assert password==code
     assert str(timeout)=="7200"
     assert client.post("/api/vouchers/redeem",json={"code":code,"username":"voucher-live-user2","full_name":"Second User","phone":""}).status_code==409
+
+
+def test_radius_usage_sampling_counts_sessions_across_midnight(monkeypatch):
+    import app.main as api
+    from datetime import datetime, timezone, timedelta
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("""CREATE TABLE radacct (
+            radacctid INTEGER PRIMARY KEY, username TEXT, nasipaddress TEXT,
+            acctsessionid TEXT, acctstarttime TEXT, acctstoptime TEXT,
+            acctinputoctets INTEGER, acctinputgigawords INTEGER,
+            acctoutputoctets INTEGER, acctoutputgigawords INTEGER
+        )"""))
+        now=datetime.now(timezone.utc).replace(second=0,microsecond=0)
+        started=now-timedelta(days=1,hours=5)
+        conn.execute(text("""INSERT INTO radacct
+            (radacctid,username,nasipaddress,acctsessionid,acctstarttime,acctstoptime,
+             acctinputoctets,acctinputgigawords,acctoutputoctets,acctoutputgigawords)
+            VALUES (1,'quota-cross-midnight','10.254.254.2','session-1',:started,NULL,100,0,200,0)"""),
+            {"started":started.isoformat()})
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    db=api.SessionLocal()
+    try:
+        api._sample_radius_usage(db,now)
+        first_daily=db.query(api.RadiusUsageSample).filter_by(username="quota-cross-midnight").with_entities(
+            api.func.coalesce(api.func.sum(api.RadiusUsageSample.daily_bytes),0)).scalar()
+        first_monthly=db.query(api.RadiusUsageSample).filter_by(username="quota-cross-midnight").with_entities(
+            api.func.coalesce(api.func.sum(api.RadiusUsageSample.monthly_bytes),0)).scalar()
+        assert int(first_daily or 0)==0
+        assert int(first_monthly or 0)==300
+        with radius_test_engine.begin() as conn:
+            conn.execute(text("UPDATE radacct SET acctinputoctets=150,acctoutputoctets=280 WHERE radacctid=1"))
+        api._sample_radius_usage(db,now+timedelta(minutes=1))
+        daily=db.query(api.RadiusUsageSample).filter_by(username="quota-cross-midnight").with_entities(
+            api.func.coalesce(api.func.sum(api.RadiusUsageSample.daily_bytes),0)).scalar()
+        monthly=db.query(api.RadiusUsageSample).filter_by(username="quota-cross-midnight").with_entities(
+            api.func.coalesce(api.func.sum(api.RadiusUsageSample.monthly_bytes),0)).scalar()
+        assert int(daily or 0)==130
+        assert int(monthly or 0)==430
+    finally:
+        db.close()

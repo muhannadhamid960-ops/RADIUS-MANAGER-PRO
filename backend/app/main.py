@@ -320,6 +320,26 @@ class PrepaidVoucher(Base):
     radius_synced_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class RadiusUsageSession(Base):
+    __tablename__="radius_usage_sessions"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    session_key:Mapped[str]=mapped_column(String(64),unique=True,index=True)
+    username:Mapped[str]=mapped_column(String(64),index=True)
+    nasipaddress:Mapped[str]=mapped_column(String(45))
+    acctsessionid:Mapped[str]=mapped_column(String(128))
+    last_input_bytes:Mapped[int]=mapped_column(BigInteger,default=0)
+    last_output_bytes:Mapped[int]=mapped_column(BigInteger,default=0)
+    last_sampled_at:Mapped[datetime]=mapped_column(DateTime,index=True)
+
+class RadiusUsageSample(Base):
+    __tablename__="radius_usage_samples"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    session_key:Mapped[str]=mapped_column(String(64),index=True)
+    username:Mapped[str]=mapped_column(String(64),index=True)
+    sampled_at:Mapped[datetime]=mapped_column(DateTime,index=True)
+    daily_bytes:Mapped[int]=mapped_column(BigInteger,default=0)
+    monthly_bytes:Mapped[int]=mapped_column(BigInteger,default=0)
+
 class CashClosing(Base):
     __tablename__="cash_closings"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
@@ -3412,13 +3432,95 @@ def _send_radius_coa_username(username:str, attributes:dict[str,str])->dict:
     return {"sent":len(rows),"acknowledged":acknowledged,"errors":errors}
 
 
+def _radius_accounting_total(row, octets_key, gigawords_key):
+    octets=int(row[octets_key] or 0)
+    gigawords=int(row[gigawords_key] or 0)
+    if octets<0 or gigawords<0:
+        return 0
+    return gigawords*4294967296+octets
+
+
+def _radius_datetime(value):
+    if isinstance(value,datetime):
+        return value.replace(tzinfo=None) if value.tzinfo else value
+    if isinstance(value,str):
+        try:
+            return datetime.fromisoformat(value.replace("Z","+00:00")).replace(tzinfo=None)
+        except ValueError:
+            for fmt in ("%Y-%m-%d %H:%M:%S","%Y-%m-%dT%H:%M:%S"):
+                try:
+                    return datetime.strptime(value,fmt)
+                except ValueError:
+                    pass
+    return None
+
+
+def _sample_radius_usage(db:Session, now:datetime):
+    """Persist deltas from cumulative radacct octet counters; handles sessions crossing midnight."""
+    if radius_engine is None:
+        return 0
+    sampled_at=now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now
+    day_start=datetime.combine(sampled_at.date(),datetime.min.time())
+    month_start=datetime(sampled_at.year,sampled_at.month,1)
+    cutoff=sampled_at-timedelta(minutes=3)
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("""SELECT radacctid,username,nasipaddress,acctsessionid,acctstarttime,
+            acctinputoctets,acctinputgigawords,acctoutputoctets,acctoutputgigawords
+            FROM radacct WHERE acctstoptime IS NULL OR acctstoptime>=:cutoff"""),
+            {"cutoff":cutoff}).mappings().all()
+    sampled=0
+    for row in rows:
+        username=str(row["username"] or "")
+        nas_ip=str(row["nasipaddress"] or "")
+        session_id=str(row["acctsessionid"] or row["radacctid"] or "")
+        if not username or not session_id:
+            continue
+        session_key=hashlib.sha256((username+"|"+nas_ip+"|"+session_id).encode("utf-8")).hexdigest()
+        input_total=_radius_accounting_total(row,"acctinputoctets","acctinputgigawords")
+        output_total=_radius_accounting_total(row,"acctoutputoctets","acctoutputgigawords")
+        total=input_total+output_total
+        started=_radius_datetime(row["acctstarttime"])
+        previous=db.query(RadiusUsageSession).filter_by(session_key=session_key).with_for_update().first()
+        if previous is None:
+            daily_delta=total if started is not None and started>=day_start else 0
+            monthly_delta=total if started is not None and started>=month_start else 0
+            previous=RadiusUsageSession(session_key=session_key,username=username,nasipaddress=nas_ip,
+                acctsessionid=session_id,last_input_bytes=input_total,last_output_bytes=output_total,
+                last_sampled_at=sampled_at)
+            db.add(previous)
+        else:
+            delta_input=input_total-previous.last_input_bytes
+            delta_output=output_total-previous.last_output_bytes
+            if delta_input<0: delta_input=input_total
+            if delta_output<0: delta_output=output_total
+            delta=max(0,delta_input)+max(0,delta_output)
+            gap=sampled_at-previous.last_sampled_at
+            daily_delta=delta if previous.last_sampled_at>=day_start or gap<=timedelta(minutes=3) else 0
+            monthly_delta=delta if previous.last_sampled_at>=month_start or gap<=timedelta(minutes=3) else 0
+            previous.username=username
+            previous.nasipaddress=nas_ip
+            previous.acctsessionid=session_id
+            previous.last_input_bytes=input_total
+            previous.last_output_bytes=output_total
+            previous.last_sampled_at=sampled_at
+        if daily_delta or monthly_delta:
+            db.add(RadiusUsageSample(session_key=session_key,username=username,sampled_at=sampled_at,
+                daily_bytes=daily_delta,monthly_bytes=monthly_delta))
+        sampled+=1
+    db.query(RadiusUsageSession).filter(RadiusUsageSession.last_sampled_at<sampled_at-timedelta(days=45)).delete(synchronize_session=False)
+    db.query(RadiusUsageSample).filter(RadiusUsageSample.sampled_at<sampled_at-timedelta(days=40)).delete(synchronize_session=False)
+    db.commit()
+    return sampled
+
+
 async def _subscriber_fup_loop():
-    """Apply daily/monthly data caps from radacct and push live rate changes by CoA."""
+    """Sample real RADIUS octet counters and enforce daily/monthly data caps every minute."""
     while True:
         db=SessionLocal()
         try:
             if radius_engine is not None:
                 now=datetime.now(timezone.utc)
+                _sample_radius_usage(db,now)
                 day_start=datetime.combine(now.date(),datetime.min.time())
                 month_start=datetime(now.year,now.month,1)
                 active=db.query(Subscription).filter(
@@ -3434,22 +3536,12 @@ async def _subscriber_fup_loop():
                     plan=db.get(Plan,subscription.plan_id)
                     if not subscriber or not plan or not subscriber.active:
                         continue
-                    daily_used=monthly_used=0
-                    with radius_engine.connect() as conn:
-                        if plan.daily_quota_bytes:
-                            row=conn.execute(text("""SELECT COALESCE(SUM(
-                                (COALESCE(acctinputgigawords,0)*4294967296)+COALESCE(acctinputoctets,0)+
-                                (COALESCE(acctoutputgigawords,0)*4294967296)+COALESCE(acctoutputoctets,0)),0)
-                                FROM radacct WHERE username=:u AND acctstarttime>=:start"""),
-                                {"u":subscriber.username,"start":day_start}).scalar()
-                            daily_used=int(row or 0)
-                        if plan.monthly_quota_bytes:
-                            row=conn.execute(text("""SELECT COALESCE(SUM(
-                                (COALESCE(acctinputgigawords,0)*4294967296)+COALESCE(acctinputoctets,0)+
-                                (COALESCE(acctoutputgigawords,0)*4294967296)+COALESCE(acctoutputoctets,0)),0)
-                                FROM radacct WHERE username=:u AND acctstarttime>=:start"""),
-                                {"u":subscriber.username,"start":month_start}).scalar()
-                            monthly_used=int(row or 0)
+                    daily_used=int(db.query(func.coalesce(func.sum(RadiusUsageSample.daily_bytes),0)).filter(
+                        RadiusUsageSample.username==subscriber.username,
+                        RadiusUsageSample.sampled_at>=day_start).scalar() or 0) if plan.daily_quota_bytes else 0
+                    monthly_used=int(db.query(func.coalesce(func.sum(RadiusUsageSample.monthly_bytes),0)).filter(
+                        RadiusUsageSample.username==subscriber.username,
+                        RadiusUsageSample.sampled_at>=month_start).scalar() or 0) if plan.monthly_quota_bytes else 0
                     exceeded_month=bool(plan.monthly_quota_bytes and monthly_used>=plan.monthly_quota_bytes)
                     exceeded_day=bool(plan.daily_quota_bytes and daily_used>=plan.daily_quota_bytes)
                     apply_fup=exceeded_month or exceeded_day

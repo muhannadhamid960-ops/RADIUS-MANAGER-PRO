@@ -111,6 +111,8 @@ class Subscription(Base):
     start_date:Mapped[date]=mapped_column(Date)
     end_date:Mapped[date]=mapped_column(Date)
     status:Mapped[str]=mapped_column(String(20),default="active",index=True)
+    radius_enforced_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+    disconnect_sent_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class Invoice(Base):
@@ -2907,17 +2909,96 @@ async def _remote_vpn_health_loop():
         await asyncio.sleep(60)
 
 
+def _disconnect_radius_username(username:str)->dict:
+    """Send real RFC 5176 Disconnect-Requests to every NAS with an active session."""
+    if radius_engine is None or shutil.which("radclient") is None:
+        return {"sent":0,"acknowledged":0,"errors":["FreeRADIUS SQL or radclient is unavailable"]}
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("""SELECT r.acctsessionid,r.nasipaddress,n.secret
+            FROM radacct r LEFT JOIN nas n ON n.nasname=r.nasipaddress
+            WHERE r.username=:username AND r.acctstoptime IS NULL"""),{"username":username}).mappings().all()
+    acknowledged=0
+    errors=[]
+    for row in rows:
+        secret_path=None
+        try:
+            nas_ip=str(ipaddress.IPv4Address(str(row["nasipaddress"]).strip()))
+            session_id=str(row["acctsessionid"] or "")
+            secret=str(row["secret"] or "")
+            if not secret or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",session_id):
+                raise ValueError("NAS shared secret or Acct-Session-Id is missing/invalid")
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",delete=False) as secret_file:
+                secret_file.write(secret)
+                secret_path=secret_file.name
+            os.chmod(secret_path,0o600)
+            packet=f'User-Name = "{username}"\\nAcct-Session-Id = "{session_id}"\\nNAS-IP-Address = {nas_ip}\\n'
+            proc=subprocess.run(["radclient","-r","1","-t","3","-S",secret_path,
+                f"{nas_ip}:{_radius_coa_port()}","disconnect"],input=packet,text=True,
+                capture_output=True,timeout=5,check=False,
+                env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C","LC_ALL":"C"})
+            if proc.returncode==0 and "Disconnect-ACK" in proc.stdout:
+                acknowledged+=1
+            else:
+                errors.append(f"{nas_ip}: {(proc.stdout+proc.stderr)[-300:]}")
+        except Exception as exc:
+            errors.append(str(exc)[:300])
+        finally:
+            if secret_path and os.path.exists(secret_path):
+                os.unlink(secret_path)
+    return {"sent":len(rows),"acknowledged":acknowledged,"errors":errors}
+
+
+async def _subscriber_expiration_loop():
+    """Enforce expired subscriptions against FreeRADIUS and disconnect live NAS sessions."""
+    while True:
+        db=SessionLocal()
+        try:
+            today=date.today()
+            expired=db.query(Subscription).filter(
+                Subscription.status=="active",Subscription.end_date<today).all()
+            for subscription in expired:
+                subscription.status="expired"
+            db.commit()
+            pending=db.query(Subscription).filter(
+                Subscription.status=="expired",
+                ((Subscription.radius_enforced_at.is_(None)) | (Subscription.disconnect_sent_at.is_(None)))
+            ).all()
+            for subscription in pending:
+                subscriber=db.get(Subscriber,subscription.subscriber_id)
+                if subscriber is None:
+                    continue
+                try:
+                    if subscription.radius_enforced_at is None:
+                        _resync_saved_radius_credential(db,subscriber)
+                        subscription.radius_enforced_at=datetime.now(timezone.utc).replace(tzinfo=None)
+                        db.commit()
+                    if subscription.disconnect_sent_at is None and radius_engine is not None and shutil.which("radclient"):
+                        outcome=_disconnect_radius_username(subscriber.username)
+                        if outcome["sent"]==0 or outcome["acknowledged"]==outcome["sent"]:
+                            subscription.disconnect_sent_at=datetime.now(timezone.utc).replace(tzinfo=None)
+                            db.commit()
+                except Exception:
+                    db.rollback()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+        await asyncio.sleep(60)
+
+
 @app.on_event("startup")
 async def start_remote_vpn_health_monitor():
     app.state.remote_vpn_health_task=asyncio.create_task(_remote_vpn_health_loop())
+    app.state.subscriber_expiration_task=asyncio.create_task(_subscriber_expiration_loop())
 
 
 @app.on_event("shutdown")
 async def stop_remote_vpn_health_monitor():
-    task=getattr(app.state,"remote_vpn_health_task",None)
-    if task:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    for task_name in ("remote_vpn_health_task","subscriber_expiration_task"):
+        task=getattr(app.state,task_name,None)
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass

@@ -1081,3 +1081,44 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert router_status.status_code==200
     assert router_status.json()["vpn_ip"] is None
     assert len(applied)==6
+
+def test_reseller_voucher_radius_provisioning(monkeypatch):
+    from app.security import _password_hash
+    import app.main as api
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+    from cryptography.fernet import Fernet
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    assert login.status_code==200
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    plan=client.post("/api/plans",headers=headers,json={"name":"Voucher Integration Plan","download_mbps":25,"upload_mbps":8,"validity_days":14,"price":10000,"session_timeout":7200})
+    assert plan.status_code==201
+    parent=client.post("/api/resellers",headers=headers,json={"name":"Voucher Parent Agent","commission_percent":5})
+    assert parent.status_code==201
+    child=client.post("/api/resellers",headers=headers,json={"name":"Voucher Child Agent","parent_reseller_id":parent.json()["id"]})
+    assert child.status_code==201
+    assert client.post(f"/api/resellers/{child.json()['id']}/wallet/credit",headers=headers,json={"amount":50000,"note":"CI"}).status_code==200
+    batch=client.post("/api/vouchers/batch",headers=headers,json={"plan_id":plan.json()["id"],"quantity":2,"reseller_id":child.json()["id"],"expires_in_days":90})
+    assert batch.status_code==201,batch.text
+    assert len(batch.json()["codes"])==2
+    parent_ledger=client.get(f"/api/resellers/{parent.json()['id']}/ledger",headers=headers).json()
+    assert any(x["entry_type"]=="commission" and float(x["amount"])==1000 for x in parent_ledger)
+    code=batch.json()["codes"][0]
+    redeemed=client.post("/api/vouchers/redeem",json={"code":code,"username":"voucher-live-user","full_name":"Voucher Live User","phone":"000"})
+    assert redeemed.status_code==201,redeemed.text
+    with radius_test_engine.connect() as conn:
+        password=conn.execute(text("SELECT value FROM radcheck WHERE username='voucher-live-user' AND attribute='Cleartext-Password'")).scalar_one()
+        timeout=conn.execute(text("SELECT value FROM radreply WHERE username='voucher-live-user' AND attribute='Session-Timeout'")).scalar_one()
+    assert password==code
+    assert str(timeout)=="7200"
+    assert client.post("/api/vouchers/redeem",json={"code":code,"username":"voucher-live-user2","full_name":"Second User","phone":""}).status_code==409

@@ -112,7 +112,6 @@ chmod 600 "$ENV_FILE"
 
 MODULE="/etc/freeradius/3.0/mods-available/sql"
 if [[ ! -f "$MODULE" ]]; then echo "ملف وحدة SQL غير موجود: $MODULE" >&2; exit 1; fi
-cp -an "$MODULE" "$MODULE.rmp-original" || true
 sed -i -E \
   -e 's/^[[:space:]]*#?[[:space:]]*dialect[[:space:]]*=.*/\tdialect = "mysql"/' \
   -e 's/^[[:space:]]*#?[[:space:]]*server[[:space:]]*=.*/\tserver = "localhost"/' \

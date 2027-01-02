@@ -49,7 +49,11 @@ fi
 exec 9>/run/lock/radius-manager-pro-update.lock
 flock -n 9 || { echo "An update is already running"; exit 1; }
 
-# Backups are intentionally not created by the updater; the operator requested direct updates.
+# The operator explicitly requested that RMP must not create or schedule backups.
+systemctl disable --now radius-manager-pro-backup.timer >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/radius-manager-pro-backup.timer /etc/systemd/system/radius-manager-pro-backup.service
+systemctl daemon-reload
+
 
 git -C "$APP_DIR" fetch --prune origin main
 

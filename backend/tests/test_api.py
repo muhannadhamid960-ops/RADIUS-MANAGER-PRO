@@ -760,3 +760,23 @@ def test_vpn_client_ping_endpoint(monkeypatch):
     assert data["packet_loss_percent"]==0
     assert data["latency_ms"]==2.0
     assert data["status"]=="reachable"
+    with api.SessionLocal() as db:
+        vpn_item=db.get(api.VPNClient,vpn.json()["id"])
+        peer_key=vpn_item.client_public_key
+    peer={"public_key":peer_key,"endpoint":"198.51.100.10:51820","allowed_ips":"10.200.0.2/32",
+          "latest_handshake":int(api.datetime.now(api.timezone.utc).timestamp()),
+          "rx_bytes":4096,"tx_bytes":2048,"persistent_keepalive":"25"}
+    class FakeControl:
+        def __enter__(self): return self
+        def __exit__(self,*args): return False
+        def settimeout(self,value): pass
+        def connect(self,path): pass
+        def sendall(self,data): pass
+        def recv(self,size): return api.json.dumps({"success":True,"output":api.json.dumps([peer])}).encode()+b"\\n"
+    monkeypatch.setattr(api.socket,"socket",lambda *args,**kwargs:FakeControl())
+    live=client.get("/api/vpn/clients/live-status?protocol=wireguard",headers=headers)
+    assert live.status_code==200
+    live_item=live.json()["items"][0]
+    assert live_item["tunnel_state"]=="online"
+    assert live_item["rx_bytes"]==4096
+    assert live_item["tx_bytes"]==2048

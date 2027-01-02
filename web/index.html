@@ -128,6 +128,8 @@
 
 
 /* Avoid duplicate WireGuard server headings; keep the shared service fields for JS/API compatibility */
+/* Keep the HTML hidden attribute authoritative inside VPN panels, even when form/layout rules set display. */
+#vpn [hidden]{display:none!important}
 #vpn .vpn-table-hint{font-size:11px;margin:8px 0;color:#9eafc7}
 #vpn .vpn-table-scroll{max-width:100%;overscroll-behavior-x:contain}
 #vpn .vpn-table-scroll:focus{outline:2px solid #7788f5}

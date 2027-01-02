@@ -922,6 +922,8 @@ def test_radius_disconnect_uses_configured_mikrotik_coa_port(monkeypatch):
         conn.execute(api.text("CREATE TABLE radacct (radacctid INTEGER PRIMARY KEY, username TEXT, nasipaddress TEXT, acctsessionid TEXT, acctstoptime TEXT)"))
         conn.execute(api.text("INSERT INTO nas (nasname,secret) VALUES ('192.0.2.10','shared-secret-test')"))
         conn.execute(api.text("INSERT INTO radacct (username,nasipaddress,acctsessionid,acctstoptime) VALUES ('coa-user','192.0.2.10','session-123',NULL)"))
+        conn.execute(api.text("INSERT INTO nas (nasname,secret) VALUES ('192.0.2.11','shared-secret-test')"))
+        conn.execute(api.text("INSERT INTO radacct (username,nasipaddress,acctsessionid,acctstoptime) VALUES ('coa-user','192.0.2.11\\nNAS-IP-Address = 127.0.0.1','session-evil',NULL)"))
     monkeypatch.setattr(api,"radius_engine",radius_test_engine)
     monkeypatch.setattr(api.shutil,"which",lambda name:"/usr/bin/radclient")
     captured={}
@@ -937,8 +939,10 @@ def test_radius_disconnect_uses_configured_mikrotik_coa_port(monkeypatch):
 
     response=client.post("/api/radius/disconnect/coa-user",headers=headers)
     assert response.status_code==200
+    assert response.json()["sessions_found"]==2
     assert response.json()["disconnected"]==1
     assert "192.0.2.10:4812" in captured["args"]
+    assert not any("192.0.2.11" in str(arg) for arg in captured["args"])
     assert 'Acct-Session-Id = "session-123"' in captured["payload"]
     radius_test_engine.dispose()
 

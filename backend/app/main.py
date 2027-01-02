@@ -1893,8 +1893,21 @@ def save_vpn_server_settings(protocol:str,payload:VPNServerSettingIn,request:Req
     item=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
     managed_routers=db.query(MikrotikRouter).filter_by(vpn_protocol=protocol).all()
     for managed_router in managed_routers:
-        if managed_router.vpn_ip and ipaddress.ip_address(managed_router.vpn_ip) not in pool:
-            raise HTTPException(409,"مجال العملاء الجديد لا يتضمن عنوان VPN للراوتر "+managed_router.name)
+        if managed_router.vpn_ip:
+            try:
+                router_vpn_ip=ipaddress.ip_address(managed_router.vpn_ip)
+            except ValueError:
+                raise HTTPException(409,"عنوان VPN المحفوظ للراوتر "+managed_router.name+" غير صالح؛ صححه قبل تغيير المجال")
+            if router_vpn_ip not in pool or router_vpn_ip==interface.ip:
+                raise HTTPException(409,"مجال العملاء الجديد لا يتضمن عنوان VPN للراوتر "+managed_router.name+" أو يتعارض مع بوابة الخادم")
+    existing_clients=db.query(VPNClient).filter_by(protocol=protocol).all()
+    for vpn_client in existing_clients:
+        try:
+            client_ip=ipaddress.ip_address(vpn_client.tunnel_ip)
+        except ValueError:
+            raise HTTPException(409,"عنوان VPN المحفوظ للعميل "+vpn_client.name+" غير صالح؛ صححه قبل تغيير المجال")
+        if client_ip not in pool or client_ip==interface.ip:
+            raise HTTPException(409,"مجال العملاء الجديد لا يتضمن عنوان العميل "+vpn_client.name+" أو يتعارض مع بوابة الخادم")
     if item:
         try:
             old_gateway=str(ipaddress.ip_interface(item.server_interface).ip)

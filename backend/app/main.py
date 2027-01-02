@@ -1015,8 +1015,8 @@ def ping_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)
                 "packet_loss_percent":100,"latency_ms":None,"status":"timeout",
                 "message":"انتهت مهلة اختبار Ping دون استجابة"}
     output=(result.stdout or "")+"\n"+(result.stderr or "")
-    loss_match=re.search(r"(\\d+(?:\\.\\d+)?)%\\s*packet loss",output,re.I)
-    latency_match=re.search(r"(?:rtt|round-trip)\\s+min/avg/max/(?:mdev|stddev)\\s*=\\s*[\\d.]+/([\\d.]+)/",output,re.I)
+    loss_match=re.search(r"(\d+(?:\.\d+)?)%\s*packet loss",output,re.I)
+    latency_match=re.search(r"(?:rtt|round-trip)\s+min/avg/max/(?:mdev|stddev)\s*=\s*[\d.]+/([\d.]+)/",output,re.I)
     loss=float(loss_match.group(1)) if loss_match else (0.0 if result.returncode==0 else 100.0)
     latency=float(latency_match.group(1)) if latency_match and loss<100 else None
     reachable=result.returncode==0 and loss<100

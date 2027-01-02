@@ -1114,14 +1114,14 @@ def test_reseller_voucher_radius_provisioning(monkeypatch):
     parent_ledger=client.get(f"/api/resellers/{parent.json()['id']}/ledger",headers=headers).json()
     assert any(x["entry_type"]=="commission" and float(x["amount"])==1000 for x in parent_ledger)
     code=batch.json()["codes"][0]
-    redeemed=client.post("/api/vouchers/redeem",json={"code":code,"username":"voucher-live-user","full_name":"Voucher Live User","phone":"000"})
+    redeemed=client.post("/api/vouchers/redeem",headers=headers,json={"code":code,"username":"voucher-live-user","full_name":"Voucher Live User","phone":"000"})
     assert redeemed.status_code==201,redeemed.text
     with radius_test_engine.connect() as conn:
         password=conn.execute(text("SELECT value FROM radcheck WHERE username='voucher-live-user' AND attribute='Cleartext-Password'")).scalar_one()
         timeout=conn.execute(text("SELECT value FROM radreply WHERE username='voucher-live-user' AND attribute='Session-Timeout'")).scalar_one()
     assert password==code
     assert str(timeout)=="7200"
-    assert client.post("/api/vouchers/redeem",json={"code":code,"username":"voucher-live-user2","full_name":"Second User","phone":""}).status_code==409
+    assert client.post("/api/vouchers/redeem",headers=headers,json={"code":code,"username":"voucher-live-user2","full_name":"Second User","phone":""}).status_code==409
 
 
 def test_radius_usage_sampling_counts_sessions_across_midnight(monkeypatch):
@@ -1137,7 +1137,7 @@ def test_radius_usage_sampling_counts_sessions_across_midnight(monkeypatch):
             acctinputoctets INTEGER, acctinputgigawords INTEGER,
             acctoutputoctets INTEGER, acctoutputgigawords INTEGER
         )"""))
-        now=datetime.now(timezone.utc).replace(second=0,microsecond=0)
+        now=datetime(2027,1,2,12,0,tzinfo=timezone.utc)
         started=now-timedelta(days=1,hours=5)
         conn.execute(text("""INSERT INTO radacct
             (radacctid,username,nasipaddress,acctsessionid,acctstarttime,acctstoptime,

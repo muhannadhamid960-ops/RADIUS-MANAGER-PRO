@@ -1016,9 +1016,26 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert status.json()["vpn_protocol"]=="sstp"
     assert status.json()["connection_status"]=="pending"
 
+    db=api.SessionLocal()
+    try:
+        managed_router=db.get(api.MikrotikRouter,router.json()["id"])
+        managed_router.connection_status="online"
+        db.commit()
+    finally:
+        db.close()
+    forward_actions=[]
+    monkeypatch.setattr(api,"_remote_port_forward_control",
+        lambda action,managed_router,server_ip: forward_actions.append((action,managed_router.id,server_ip)) or {"success":True})
+    forwarding=client.post(f"/api/routers/{router.json()['id']}/remote-vpn/port-forward",
+        headers=headers,json={"action":"activate"})
+    assert forwarding.status_code==200,forwarding.text
+    assert forwarding.json()["active"] is True
+    assert forwarding.json()["remote_winbox_address"].startswith("vpn.example.test:")
+    
     deleted=client.delete(f"/api/vpn/clients/{body['vpn_client_id']}",headers=headers)
     assert deleted.status_code==200,deleted.text
     assert deleted.json()["server_config_ready"] is True
+    assert forward_actions==[("activate",router.json()["id"],"10.99.0.1"),("deactivate",router.json()["id"],"10.99.0.1")]
     with radius_test_engine.connect() as conn:
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck")).scalar_one()==0
         assert conn.execute(api.text("SELECT COUNT(*) FROM radreply")).scalar_one()==0

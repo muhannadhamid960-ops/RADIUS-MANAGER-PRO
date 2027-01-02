@@ -116,8 +116,8 @@ def validate_ipsec_payload(config, secrets):
         "    keyexchange=ikev1", "    authby=secret", "    type=transport",
         "    left=%defaultroute", "    leftprotoport=17/1701", "    right=%any",
         "    rightprotoport=17/1701",
-        "    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!",
-        "    esp=aes256-sha256,aes128-sha256!", "    dpddelay=30s",
+        "    ike=aes256-sha256-modp2048,aes128-sha256-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024!",
+        "    esp=aes256-sha256,aes128-sha256,aes256-sha1,aes128-sha1!", "    dpddelay=30s",
         "    dpdtimeout=120s", "    dpdaction=clear", "    rekey=no", "    auto=add"
     ]
     if not isinstance(config, str) or len(config) > 16000 or config.splitlines() != expected:

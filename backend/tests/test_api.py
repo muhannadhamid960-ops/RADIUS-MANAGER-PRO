@@ -614,6 +614,9 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
         "password": "Long-VPN-Password-123!",
         "ipsec_secret": "Long-IPsec-Secret-123!"
     }
+    unsafe_payload={**payload,"ipsec_secret":"valid-secret-123!\\n/ip service enable api"}
+    rejected=client.post("/api/vpn/clients",headers=headers,json=unsafe_payload)
+    assert rejected.status_code==422
     created = client.post("/api/vpn/clients", headers=headers, json=payload)
     assert created.status_code == 201
     assert created.json()["client_type"] == "managed_nas"

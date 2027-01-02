@@ -19,9 +19,10 @@ class VpnProvisioningService:
     API_PORT_RANGE = range(20000, 30001)
     WINBOX_PORT_RANGE = range(30001, 40001)
 
-    def __init__(self, db, router_model, fernet_key: str):
+    def __init__(self, db, router_model, fernet_key: str, vpn_client_model=None):
         self.db = db
         self.router_model = router_model
+        self.vpn_client_model = vpn_client_model
         self.fernet = Fernet(fernet_key.encode())
 
     def allocate_ip(self) -> str:
@@ -29,6 +30,11 @@ class VpnProvisioningService:
             str(row[0]) for row in self.db.query(self.router_model.vpn_ip)
             .filter(self.router_model.vpn_ip.isnot(None)).all()
         }
+        if self.vpn_client_model is not None:
+            used.update(
+                str(row[0]) for row in self.db.query(self.vpn_client_model.tunnel_ip)
+                .filter(self.vpn_client_model.tunnel_ip.isnot(None)).all()
+            )
         for address in self.VPN_NETWORK.hosts():
             if address in (self.VPN_NETWORK.network_address + 1, self.VPN_NETWORK.broadcast_address):
                 continue

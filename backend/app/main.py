@@ -68,6 +68,7 @@ class StaffUser(Base):
     encrypted_vpn_password:Mapped[str]=mapped_column(String(4096),default="")
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
+    remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
@@ -868,7 +869,7 @@ def _router_credentials(router:MikrotikRouter):
 @app.get("/api/routers")
 def list_routers(db:Session=Depends(db_session)):
     rows=db.query(MikrotikRouter).order_by(MikrotikRouter.id.desc()).limit(100).all()
-    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
+    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_forward_active":r.remote_forward_active,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
 
 @app.post("/api/routers",status_code=201)
 def create_router(payload:RouterIn,db:Session=Depends(db_session)):

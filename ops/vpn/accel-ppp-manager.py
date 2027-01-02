@@ -33,14 +33,37 @@ def validate_config():
             parser.read_file(stream)
     except (OSError, configparser.Error) as exc:
         raise ValueError("تعذر تحليل ملف ACCEL-PPP: " + str(exc))
+    allowed_sections = {"modules", "core", "ppp", "radius", "l2tp", "sstp", "ip-pool", "dns"}
+    unknown_sections = set(parser.sections()) - allowed_sections
+    if unknown_sections:
+        raise ValueError("أقسام ACCEL-PPP غير مسموحة: " + ",".join(sorted(unknown_sections)))
+    allowed_keys = {
+        "core": {"log-error", "thread-count"},
+        "ppp": {"verbose", "min-mtu", "mtu", "mru", "ipv4", "ipv6", "lcp-echo-interval", "lcp-echo-timeout"},
+        "radius": {"nas-identifier", "nas-ip-address", "server", "acct-interim-interval"},
+        "l2tp": {"verbose", "bind", "port", "ip-pool"},
+        "sstp": {"verbose", "bind", "port", "ip-pool", "ssl-protocol", "accept", "ssl-pemfile", "ssl-keyfile", "host-name"},
+        "ip-pool": {"gw-ip-address"},
+        "dns": {"dns1", "dns2"},
+    }
+    for section_name, allowed in allowed_keys.items():
+        if parser.has_section(section_name):
+            extras = set(parser.options(section_name)) - allowed
+            if section_name == "ip-pool":
+                extras = {x for x in extras if not re.fullmatch(r"\\d{1,3}(?:\\.\\d{1,3}){3}-\\d{1,3}(?:\\.\\d{1,3}){3},rmp_(?:l2tp|sstp)", x)}
+            if extras:
+                raise ValueError("خيارات غير مسموحة في [" + section_name + "]: " + ",".join(sorted(extras)))
     modules = set(parser.options("modules")) if parser.has_section("modules") else set()
+    allowed_modules = {"log_file", "radius", "auth_mschap_v2", "l2tp", "sstp", "ippool"}
+    if modules - allowed_modules:
+        raise ValueError("وحدات ACCEL-PPP غير مسموحة: " + ",".join(sorted(modules - allowed_modules)))
     if "modules" not in parser or "radius" not in modules:
         raise ValueError("قسم [modules] يجب أن يحمّل وحدة radius.")
     if "radius" not in parser or not parser.get("radius", "server", fallback="").strip():
         raise ValueError("يجب ضبط [radius] server بعنوان FreeRADIUS وسر مشترك.")
     server = parser.get("radius", "server").strip()
-    if "testing123" in server:
-        raise ValueError("يُمنع استخدام سر FreeRADIUS الافتراضي testing123 في إعداد الإنتاج.")
+    if not re.fullmatch(r"127\\.0\\.0\\.1,[A-Za-z0-9._-]{16,128},auth-port=1812,acct-port=1813,req-limit=50", server):
+        raise ValueError("إعداد خادم RADIUS يجب أن يستخدم localhost والسر القوي والمنفذين 1812/1813 المحددين.")
     protocols = []
     for name in ("l2tp", "sstp"):
         if parser.has_section(name):

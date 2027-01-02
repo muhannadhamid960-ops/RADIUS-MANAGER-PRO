@@ -1015,3 +1015,14 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert status.status_code==200
     assert status.json()["vpn_protocol"]=="sstp"
     assert status.json()["connection_status"]=="pending"
+
+    deleted=client.delete(f"/api/vpn/clients/{body['vpn_client_id']}",headers=headers)
+    assert deleted.status_code==200,deleted.text
+    assert deleted.json()["server_config_ready"] is True
+    with radius_test_engine.connect() as conn:
+        assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck")).scalar_one()==0
+        assert conn.execute(api.text("SELECT COUNT(*) FROM radreply")).scalar_one()==0
+    router_status=client.get(f"/api/routers/{router.json()['id']}/remote-vpn",headers=headers)
+    assert router_status.status_code==200
+    assert router_status.json()["vpn_ip"] is None
+    assert len(applied)==2

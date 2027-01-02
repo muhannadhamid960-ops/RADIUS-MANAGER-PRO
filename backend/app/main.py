@@ -16,7 +16,7 @@ import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, text, func
+from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, UniqueConstraint, text, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token, hash_password
@@ -122,6 +122,23 @@ class VPNProfile(Base):
     server_public_key:Mapped[str]=mapped_column(String(128),default="")
     encrypted_credentials:Mapped[str]=mapped_column(String(4096))
     status:Mapped[str]=mapped_column(String(20),default="draft",index=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class VPNClient(Base):
+    __tablename__="vpn_clients"
+    __table_args__=(UniqueConstraint("protocol","tunnel_ip",name="uq_vpn_clients_protocol_tunnel_ip"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    router_id:Mapped[int]=mapped_column(ForeignKey("mikrotik_routers.id"),index=True)
+    name:Mapped[str]=mapped_column(String(120))
+    protocol:Mapped[str]=mapped_column(String(20),index=True)
+    client_type:Mapped[str]=mapped_column(String(20),default="managed_nas",index=True)
+    tunnel_ip:Mapped[str]=mapped_column(String(45))
+    endpoint:Mapped[str]=mapped_column(String(255))
+    endpoint_port:Mapped[int]=mapped_column(Integer)
+    server_public_key:Mapped[str]=mapped_column(String(128),default="")
+    client_public_key:Mapped[str]=mapped_column(String(128),default="")
+    encrypted_credentials:Mapped[str]=mapped_column(String(4096))
+    status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class SubscriberCredential(Base):
@@ -286,6 +303,19 @@ class VPNProfileIn(BaseModel):
     endpoint_port:int=Field(default=51820,ge=1,le=65535)
     interface_address:str=Field(default="",max_length=64)
     allowed_addresses:str=Field(default="0.0.0.0/0",max_length=255)
+    server_public_key:str=Field(default="",max_length=128)
+    username:str=Field(default="",max_length=64)
+    password:str=Field(default="",max_length=128)
+    ipsec_secret:str=Field(default="",max_length=128)
+
+class VPNClientIn(BaseModel):
+    router_id:int=Field(gt=0)
+    name:str=Field(min_length=2,max_length=120)
+    protocol:str=Field(pattern="^(wireguard|l2tp|sstp)$")
+    client_type:str=Field(default="managed_nas",pattern="^(managed_nas|monitor_only)$")
+    tunnel_ip:str=Field(min_length=7,max_length=45)
+    endpoint:str=Field(min_length=3,max_length=255)
+    endpoint_port:int=Field(ge=1,le=65535)
     server_public_key:str=Field(default="",max_length=128)
     username:str=Field(default="",max_length=64)
     password:str=Field(default="",max_length=128)
@@ -861,6 +891,113 @@ async def detect_vpn_server_endpoint(request:Request):
         except ValueError:
             continue
     raise HTTPException(503,"تعذر اكتشاف عنوان IPv4 عام. تحقق من اتصال الإنترنت أو اربط Elastic IP بخادم Ubuntu")
+
+def _vpn_operator(request:Request):
+    auth=request.headers.get("authorization","")
+    token=auth[7:] if auth.lower().startswith("bearer ") else ""
+    claims=decode_token(token)
+    if not claims or claims.get("role") not in {"admin","network"}:
+        raise HTTPException(403,"إدارة عملاء VPN متاحة للمدير وفريق الشبكة فقط")
+    return claims
+
+@app.get("/api/vpn/clients")
+def list_vpn_clients(request:Request,protocol:str|None=None,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    query=db.query(VPNClient)
+    if protocol:
+        if protocol not in {"wireguard","l2tp","sstp"}: raise HTTPException(422,"بروتوكول VPN غير صالح")
+        query=query.filter(VPNClient.protocol==protocol)
+    rows=query.order_by(VPNClient.id.desc()).limit(300).all()
+    result=[]
+    for item in rows:
+        router=db.get(MikrotikRouter,item.router_id)
+        result.append({"id":item.id,"router_id":item.router_id,"router_name":router.name if router else "",
+                       "name":item.name,"protocol":item.protocol,"client_type":item.client_type,
+                       "tunnel_ip":item.tunnel_ip,"endpoint":item.endpoint,"endpoint_port":item.endpoint_port,
+                       "status":item.status,"created_at":item.created_at.isoformat()})
+    return result
+
+@app.post("/api/vpn/clients",status_code=201)
+def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    router=db.get(MikrotikRouter,payload.router_id)
+    if router is None or not router.active: raise HTTPException(404,"جهاز MikroTik غير موجود أو موقوف")
+    try:
+        address=ipaddress.ip_address(payload.tunnel_ip.strip())
+        if address.version!=4 or address.is_unspecified or address.is_multicast or address.is_loopback:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422,"عنوان Tunnel IP يجب أن يكون IPv4 صالحاً")
+    if db.query(VPNClient.id).filter_by(protocol=payload.protocol,tunnel_ip=str(address)).first():
+        raise HTTPException(409,"عنوان Tunnel IP مستخدم مسبقاً لهذا البروتوكول")
+    if payload.protocol=="wireguard" and len(payload.server_public_key.strip())<40:
+        raise HTTPException(422,"المفتاح العام لخادم WireGuard مطلوب قبل إضافة العميل")
+    if payload.protocol in {"l2tp","sstp"} and (not payload.username.strip() or len(payload.password)<12):
+        raise HTTPException(422,"اسم المستخدم وكلمة مرور قوية من 12 حرفاً مطلوبان")
+    if payload.protocol=="l2tp" and len(payload.ipsec_secret)<16:
+        raise HTTPException(422,"مفتاح IPsec يجب ألا يقل عن 16 حرفاً")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    credentials={"username":payload.username.strip(),"password":payload.password,"ipsec_secret":payload.ipsec_secret}
+    client_public=""
+    if payload.protocol=="wireguard":
+        pair=x25519.X25519PrivateKey.generate()
+        private_raw=pair.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
+        public_raw=pair.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        credentials["client_private_key"]=base64.b64encode(private_raw).decode()
+        client_public=base64.b64encode(public_raw).decode()
+    encrypted=Fernet(key.encode()).encrypt(json.dumps(credentials).encode()).decode()
+    item=VPNClient(router_id=router.id,name=payload.name.strip(),protocol=payload.protocol,
+        client_type=payload.client_type,tunnel_ip=str(address),endpoint=payload.endpoint.strip(),
+        endpoint_port=payload.endpoint_port,server_public_key=payload.server_public_key.strip(),
+        client_public_key=client_public,encrypted_credentials=encrypted,status="pending")
+    db.add(item);db.flush()
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.client_created",target=item.name,
+        details=f"router={router.name};protocol={item.protocol};type={item.client_type};tunnel_ip={item.tunnel_ip}"))
+    try:
+        db.commit();db.refresh(item)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"عنوان Tunnel IP مستخدم مسبقاً لهذا البروتوكول")
+    return {"id":item.id,"name":item.name,"protocol":item.protocol,"client_type":item.client_type,
+            "tunnel_ip":item.tunnel_ip,"status":item.status,
+            "message":"تم تسجيل عميل VPN وتشفير بياناته. لم يتم إعداد الخادم أو تنفيذ الاتصال بعد."}
+
+@app.get("/api/vpn/clients/{client_id}/routeros-script")
+def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    item=db.get(VPNClient,client_id)
+    if item is None: raise HTTPException(404,"عميل VPN غير موجود")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    try: credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
+    except (InvalidToken,ValueError,json.JSONDecodeError): raise HTTPException(503,"تعذر فك تشفير بيانات VPN")
+    def q(value): return '"'+str(value).replace("\\","\\\\").replace('"','\\"')+'"'
+    iface="rmp-"+item.protocol+"-"+str(item.id)
+    if item.protocol=="wireguard":
+        script=(f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\\n"
+                f"/ip address add address={q(item.tunnel_ip+'/32')} interface={q(iface)}\\n"
+                f"/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.tunnel_ip+'/32')} persistent-keepalive=25")
+        warning="أضف المفتاح العام للعميل إلى إعداد Peer على خادم WireGuard قبل تشغيل هذا السكربت؛ لم يتم تفعيل النفق تلقائياً."
+    elif item.protocol=="l2tp":
+        script=f"/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
+        warning="تأكد من إعداد مستخدم PPP ومفتاح IPsec على الخادم وفتح منافذ L2TP/IPsec قبل التنفيذ."
+    else:
+        script=f"/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
+        warning="تأكد من شهادة TLS الموثوقة ومستخدم SSTP على الخادم قبل التنفيذ."
+    return {"client_id":item.id,"protocol":item.protocol,"routeros_script":script,
+            "one_line_command":script.replace("\\n",";"),"client_public_key":item.client_public_key,
+            "warning":warning+" Managed NAS/Monitor only محفوظ كنوع إدارة؛ إعداد RADIUS الآلي والمراقبة الحية سيأتيان في المرحلة التالية."}
+
+@app.delete("/api/vpn/clients/{client_id}")
+def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    item=db.get(VPNClient,client_id)
+    if item is None: raise HTTPException(404,"عميل VPN غير موجود")
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.client_deleted",target=item.name,
+        details=f"protocol={item.protocol};router_id={item.router_id};tunnel_ip={item.tunnel_ip}"))
+    db.delete(item);db.commit()
+    return {"deleted":True,"client_id":client_id}
 
 @app.get("/api/vpn/profiles")
 def list_vpn_profiles(db:Session=Depends(db_session)):

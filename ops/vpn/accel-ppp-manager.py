@@ -85,6 +85,20 @@ def atomic_secret_file(path, content):
         temp_path.unlink(missing_ok=True)
 
 
+def validate_ipsec_payload(config, secrets):
+    if not isinstance(config, str) or len(config) > 16000 or not isinstance(secrets, str) or len(secrets) > 2048:
+        raise ValueError("حجم إعداد IPsec غير صالح.")
+    required = ("conn rmp-l2tp", "keyexchange=ikev1", "authby=secret",
+                "type=transport", "leftprotoport=17/1701",
+                "rightprotoport=17/1701", "auto=add")
+    if any(token not in config for token in required) or "\r" in config:
+        raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
+    if (not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"')
+            or "\n" in secrets.rstrip("\n") or "\r" in secrets):
+        raise ValueError("ملف أسرار IPsec غير صالح.")
+    return True
+
+
 def handle_ipsec(action):
     unit = "strongswan-starter.service"
     if action == "ipsec-status":
@@ -99,14 +113,7 @@ def handle_ipsec(action):
         if not isinstance(payload, dict) or set(payload) != {"config", "secrets"}:
             raise ValueError("حقول إعداد IPsec غير مكتملة.")
         config, secrets = payload["config"], payload["secrets"]
-        if not isinstance(config, str) or len(config) > 16000 or not isinstance(secrets, str) or len(secrets) > 2048:
-            raise ValueError("حجم إعداد IPsec غير صالح.")
-        required = ("conn rmp-l2tp", "keyexchange=ikev1", "type=transport",
-                    "leftprotoport=17/1701", "rightprotoport=17/1701", "auto=add")
-        if any(token not in config for token in required) or "\r" in config:
-            raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
-        if not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"') or "\n" in secrets.rstrip("\n") or "\r" in secrets:
-            raise ValueError("ملف أسرار IPsec غير صالح.")
+        validate_ipsec_payload(config, secrets)
         atomic_secret_file(Path("/etc/ipsec.conf"), config)
         atomic_secret_file(Path("/etc/ipsec.secrets"), secrets)
         print("L2TP/IPsec configuration files applied with root-only permissions.")

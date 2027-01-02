@@ -76,6 +76,11 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     assert generated.status_code == 200
     assert "/interface wireguard peers add" in generated.json()["script"]
     assert "server-public-key-test" in generated.json()["script"]
+    server_config = client.get(f"/api/vpn/profiles/{vpn.json()['id']}/server-config", headers=headers)
+    assert server_config.status_code == 200
+    assert "/etc/wireguard/wg0.conf" in server_config.json()["files"]
+    assert "PrivateKey =" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
+    assert "MIKROTIK_CLIENT_PUBLIC_KEY" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
     assert client.delete(f"/api/vpn/profiles/{vpn.json()['id']}", headers=headers).status_code == 200
 
     nas = client.post("/api/nas", headers=headers, json={

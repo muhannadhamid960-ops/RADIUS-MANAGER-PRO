@@ -1025,7 +1025,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
 
     settings=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
         "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
-        "server_interface":"10.254.254.1/24","client_pool":"10.254.254.0/24",
+        "server_interface":"10.202.0.1/24","client_pool":"10.202.0.0/24",
         "dns_servers":"1.1.1.1","mtu":1420,"domain":"vpn.example.test",
         "certificate_path":"/etc/ssl/certs/rmp-test.pem",
         "certificate_key_path":"/etc/ssl/private/rmp-test.key"
@@ -1036,7 +1036,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
         headers=headers,json={"protocol":"sstp","client_type":"monitor_only"})
     assert provision.status_code==201,provision.text
     body=provision.json()
-    assert body["vpn_ip"].startswith("10.254.254.")
+    assert body["vpn_ip"].startswith("10.202.0.")
     assert body["server_peer_status"]=="applied"
     assert "sstp-client" in body["routeros_script"]
     assert "verify-server-certificate=yes" in body["routeros_script"]
@@ -1073,7 +1073,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     deleted=client.delete(f"/api/vpn/clients/{body['vpn_client_id']}",headers=headers)
     assert deleted.status_code==200,deleted.text
     assert deleted.json()["server_config_ready"] is True
-    assert forward_actions==[("activate",router.json()["id"],"10.254.254.1","10.254.254.0/24","8.8.8.8/32",True),("deactivate",router.json()["id"],"10.254.254.1","10.254.254.0/24","8.8.8.8/32",True)]
+    assert forward_actions==[("activate",router.json()["id"],"10.254.254.1","10.202.0.0/24","8.8.8.8/32",True),("deactivate",router.json()["id"],"10.254.254.1","10.202.0.0/24","8.8.8.8/32",True)]
     with radius_test_engine.connect() as conn:
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck")).scalar_one()==0
         assert conn.execute(api.text("SELECT COUNT(*) FROM radreply")).scalar_one()==0

@@ -1196,7 +1196,14 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         for i,value in enumerate(dns[:2],1):
             lines.append("dns"+str(i)+"="+value)
         if protocol=="sstp":
-            raise HTTPException(409,"إعداد SSTP يتطلب حالياً مسار ملف الشهادة ومسار المفتاح الخاص بشكل منفصل؛ لم يتم تشغيل خدمة بشهادة غير مكتملة.")
+            if not settings.domain or not settings.certificate_path or not settings.certificate_key_path:
+                raise HTTPException(409,"أدخل النطاق ومساري شهادة SSTP والمفتاح الخاص أولاً")
+            if not os.path.isfile(settings.certificate_path) or not os.path.isfile(settings.certificate_key_path):
+                raise HTTPException(409,"ملفا شهادة SSTP والمفتاح الخاص غير موجودين فعلياً على خادم Ubuntu")
+            lines.extend(["ssl-protocol=tls1.2,tls1.3","accept=ssl",
+                          "ssl-pemfile="+settings.certificate_path,
+                          "ssl-keyfile="+settings.certificate_key_path,
+                          "host-name="+settings.domain])
         config="\n".join(lines)+"\n"
     request_data={"action":action}
     if action=="apply":

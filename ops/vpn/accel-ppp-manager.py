@@ -7,11 +7,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 CONFIG = Path("/etc/accel-ppp.conf")
 UNIT = "rmp-accel-ppp.service"
-ALLOWED = {"status", "validate", "start", "stop", "restart"}
+ALLOWED = {"status", "validate", "apply", "start", "stop", "restart"}
 
 
 def run(args, check=True):
@@ -73,11 +74,35 @@ def main():
     if os.geteuid() != 0:
         raise SystemExit("This manager must run as root.")
     if len(sys.argv) != 2 or sys.argv[1] not in ALLOWED:
-        raise SystemExit("Usage: rmp-vpn-accel-ppp {status|validate|start|stop|restart}")
+        raise SystemExit("Usage: rmp-vpn-accel-ppp {status|validate|apply|start|stop|restart}")
     action = sys.argv[1]
     if action == "status":
         result = run(["/usr/bin/systemctl", "is-active", UNIT], check=False)
         print(result.stdout.strip() or "inactive")
+        return
+    if action == "apply":
+        raw = sys.stdin.read(131073)
+        if not raw or len(raw.encode("utf-8")) > 131072:
+            raise ValueError("إعداد ACCEL-PPP فارغ أو يتجاوز الحجم المسموح.")
+        fd, temp_name = tempfile.mkstemp(prefix=".accel-ppp.", dir=str(CONFIG.parent), text=True)
+        temp_path = Path(temp_name)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            original = CONFIG
+            globals()["CONFIG"] = temp_path
+            try:
+                report = validate_config()
+            finally:
+                globals()["CONFIG"] = original
+            os.replace(temp_path, CONFIG)
+            os.chmod(CONFIG, 0o600)
+            print("ACCEL-PPP configuration applied and validated: " + ",".join(report["protocols"]))
+        finally:
+            temp_path.unlink(missing_ok=True)
         return
     if action in {"validate", "start", "restart"}:
         if not shutil.which("accel-pppd"):

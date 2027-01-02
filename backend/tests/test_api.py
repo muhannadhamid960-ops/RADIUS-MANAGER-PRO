@@ -68,19 +68,34 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
         "router_id": router.json()["id"], "name": "CI WireGuard",
         "protocol": "wireguard", "endpoint": "vpn.example.test",
         "endpoint_port": 51820, "interface_address": "10.200.0.2/24",
-        "allowed_addresses": "10.200.0.0/24", "server_public_key": "server-public-key-test"
+        "allowed_addresses": "10.200.0.0/24"
     })
     assert vpn.status_code == 201
     assert client.get("/api/vpn/profiles", headers=headers).json()[0]["protocol"] == "wireguard"
-    generated = client.get(f"/api/vpn/profiles/{vpn.json()['id']}/routeros-script", headers=headers)
-    assert generated.status_code == 200
-    assert "/interface wireguard peers add" in generated.json()["script"]
-    assert "server-public-key-test" in generated.json()["script"]
+    assert client.get(f"/api/vpn/profiles/{vpn.json()['id']}/routeros-script", headers=headers).status_code == 422
     server_config = client.get(f"/api/vpn/profiles/{vpn.json()['id']}/server-config", headers=headers)
     assert server_config.status_code == 200
     assert "/etc/wireguard/wg0.conf" in server_config.json()["files"]
     assert "PrivateKey =" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
     assert "MIKROTIK_CLIENT_PUBLIC_KEY" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
+    generated = client.get(f"/api/vpn/profiles/{vpn.json()['id']}/routeros-script", headers=headers)
+    assert generated.status_code == 200
+    assert "/interface wireguard peers add" in generated.json()["script"]
+    assert "public-key=" in generated.json()["script"]
+    for protocol, port, extra, expected_file in [
+        ("l2tp", 1701, {"username":"branch-l2tp","password":"L2TP-Client-Password-123!","ipsec_secret":"L2TP-IPsec-Secret-123!"}, "/etc/ipsec.conf"),
+        ("sstp", 443, {"username":"branch-sstp","password":"SSTP-Client-Password-123!"}, "/etc/accel-ppp.conf"),
+    ]:
+        payload = {"router_id":router.json()["id"],"name":"CI "+protocol.upper(),
+                   "protocol":protocol,"endpoint":"vpn.example.test","endpoint_port":port,**extra}
+        profile = client.post("/api/vpn/profiles",headers=headers,json=payload)
+        assert profile.status_code == 201
+        server = client.get(f"/api/vpn/profiles/{profile.json()['id']}/server-config",headers=headers)
+        assert server.status_code == 200
+        assert expected_file in server.json()["files"]
+        client_script = client.get(f"/api/vpn/profiles/{profile.json()['id']}/routeros-script",headers=headers)
+        assert client_script.status_code == 200
+        assert ("l2tp-client" if protocol=="l2tp" else "sstp-client") in client_script.json()["script"]
     assert client.delete(f"/api/vpn/profiles/{vpn.json()['id']}", headers=headers).status_code == 200
 
     nas = client.post("/api/nas", headers=headers, json={

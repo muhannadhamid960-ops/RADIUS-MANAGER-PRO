@@ -725,6 +725,12 @@ def test_vpn_client_ping_endpoint(monkeypatch):
     assert client.post("/api/vpn/clients/999999/ping").status_code==401
     login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
     headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    server_settings=client.put("/api/vpn/server-settings/wireguard",headers=headers,json={
+        "protocol":"wireguard","endpoint":"vpn.example.test","listen_port":51820,
+        "server_interface":"10.200.0.1/24","client_pool":"10.200.0.0/24",
+        "dns_servers":"1.1.1.1,8.8.8.8","mtu":1420
+    })
+    assert server_settings.status_code==200
     router=client.post("/api/routers",headers=headers,json={
         "name":"Ping CI Router","address":"ping-router.example.test","port":443,
         "username":"rmp-api","password":"Ping-Router-Secret-123!"
@@ -732,9 +738,9 @@ def test_vpn_client_ping_endpoint(monkeypatch):
     assert router.status_code==201
     vpn=client.post("/api/vpn/clients",headers=headers,json={
         "router_id":router.json()["id"],"name":"Ping CI Client","protocol":"wireguard",
-        "client_type":"monitor_only","tunnel_ip":"10.240.0.2",
+        "client_type":"monitor_only","tunnel_ip":"10.200.0.2",
         "endpoint":"vpn.example.test","endpoint_port":51820,
-        "server_public_key":"A"*44
+        "server_public_key":server_settings.json()["public_key"]
     })
     assert vpn.status_code==201
     monkeypatch.setattr(api.shutil,"which",lambda name:"/usr/bin/ping")
@@ -744,7 +750,7 @@ def test_vpn_client_ping_endpoint(monkeypatch):
     assert response.status_code==200
     data=response.json()
     assert data["reachable"] is True
-    assert data["target"]=="10.240.0.2"
+    assert data["target"]=="10.200.0.2"
     assert data["packet_loss_percent"]==0
     assert data["latency_ms"]==2.0
     assert data["status"]=="reachable"

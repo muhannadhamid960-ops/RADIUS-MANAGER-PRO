@@ -3480,7 +3480,8 @@ def _disconnect_radius_username(username:str)->dict:
             nas_ip=str(ipaddress.IPv4Address(str(row["nasipaddress"]).strip()))
             session_id=str(row["acctsessionid"] or "")
             secret=str(row["secret"] or "")
-            if not secret or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",session_id):
+            if (not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",secret)
+                    or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",session_id)):
                 raise ValueError("NAS shared secret or Acct-Session-Id is missing/invalid")
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",delete=False) as secret_file:
                 secret_file.write(secret)

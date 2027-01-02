@@ -1371,3 +1371,36 @@ def test_remote_l2tp_onboarding_uses_l2tp_ipsec_and_registers_ppp_credentials(mo
     assert regenerated.status_code==200,regenerated.text
     assert "use-ipsec=yes" in regenerated.json()["routeros_script"]
     assert "ipsec-secret=" in regenerated.json()["routeros_script"]
+
+
+def test_internal_coa_sender_uses_active_nas_secret_and_requires_ack(monkeypatch):
+    import app.main as api
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
+
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("CREATE TABLE radacct (username TEXT, nasipaddress TEXT, acctsessionid TEXT, acctstoptime TEXT)"))
+        conn.execute(api.text("CREATE TABLE nas (nasname TEXT, secret TEXT)"))
+        conn.execute(api.text("INSERT INTO radacct VALUES ('coa-live-user','192.0.2.44','session-44',NULL)"))
+        conn.execute(api.text("INSERT INTO nas VALUES ('192.0.2.44','Radius-Secret-44')"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    monkeypatch.setattr(api.shutil,"which",lambda name:"/usr/bin/radclient")
+    captured={}
+    class Process:
+        returncode=0
+        stdout="CoA-ACK"
+        stderr=""
+    def fake_run(args,**kwargs):
+        captured["args"]=args
+        captured["packet"]=kwargs["input"]
+        captured["secret"]=open(args[args.index("-S")+1],encoding="utf-8").read()
+        return Process()
+    monkeypatch.setattr(api.subprocess,"run",fake_run)
+    result=api._send_radius_coa_username("coa-live-user",{"Mikrotik-Rate-Limit":"10M/50M"})
+    assert result=={"sent":1,"acknowledged":1,"errors":[]}
+    assert captured["args"][-2:]==["192.0.2.44:3799","coa"]
+    assert captured["secret"]=="Radius-Secret-44"
+    assert 'Acct-Session-Id = "session-44"' in captured["packet"]
+    assert 'Mikrotik-Rate-Limit = "10M/50M"' in captured["packet"]
+    radius_test_engine.dispose()

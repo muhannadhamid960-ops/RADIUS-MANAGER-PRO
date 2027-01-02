@@ -15,6 +15,7 @@ def valid_request():
         "api_port": 24567,
         "winbox_port": 34567,
         "source_cidr": "8.8.8.8/32",
+        "winbox_enabled": True,
     }
 
 
@@ -87,3 +88,13 @@ def test_remote_forward_rejects_open_or_private_source_allowlists():
             pass
         else:
             raise AssertionError("an unrestricted or private source allowlist was accepted")
+
+
+def test_remote_forward_can_disable_only_winbox_rules():
+    request = valid_request()
+    request["winbox_enabled"] = False
+    planned = manager.rules(request)
+    assert len(planned) == 4
+    joined = repr(planned)
+    assert "24567" in joined and "8728" in joined
+    assert "34567" not in joined and "8291" not in joined

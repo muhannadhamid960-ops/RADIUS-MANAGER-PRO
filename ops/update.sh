@@ -75,6 +75,16 @@ else
   exit 1
 fi
 
+# Install the restricted remote MikroTik DNAT/SNAT controller. The installer
+# only installs iptables tooling and a local socket; it adds no firewall rules
+# and does not enable IPv4 forwarding.
+if [[ -x "$APP_DIR/ops/vpn/install-remote-port-forward-manager.sh" ]]; then
+  bash "$APP_DIR/ops/vpn/install-remote-port-forward-manager.sh"
+else
+  echo "Remote port-forward manager installer is missing from the checked-out release." >&2
+  exit 1
+fi
+
 # Provision the dedicated local FreeRADIUS client once for ACCEL-PPP.
 # Existing installations retain their current RADIUS database and secrets.
 if ! grep -q '^RMP_ACCEL_RADIUS_SECRET=' "$ENV_FILE"; then

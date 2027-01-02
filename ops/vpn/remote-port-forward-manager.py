@@ -27,7 +27,7 @@ def run(args):
 
 
 def validate(data):
-    if not isinstance(data, dict) or set(data) != {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}:
+    if not isinstance(data, dict) or set(data) not in ({"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}, {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr", "winbox_enabled"}):
         raise ValueError("Invalid port-forward request fields")
     rid = data["router_id"]
     if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= 2147483647:
@@ -46,6 +46,8 @@ def validate(data):
         raise ValueError("Winbox port is outside the reserved range")
     if api_port == winbox_port:
         raise ValueError("Remote ports must be unique")
+    if not isinstance(data.get("winbox_enabled", True), bool):
+        raise ValueError("Winbox enabled flag must be boolean")
     source = ipaddress.ip_network(data["source_cidr"], strict=False)
     if source.version != 4 or source.prefixlen < 16 or not source.network_address.is_global:
         raise ValueError("Source allowlist must be a public IPv4 network /16 or narrower")
@@ -55,7 +57,10 @@ def validate(data):
 def rules(data):
     rid, peer, gateway, api_port, winbox_port, source = validate(data)
     result = []
-    for label, external, internal in (("api", api_port, 8728), ("winbox", winbox_port, 8291)):
+    endpoints = [("api", api_port, 8728)]
+    if data.get("winbox_enabled", True):
+        endpoints.append(("winbox", winbox_port, 8291))
+    for label, external, internal in endpoints:
         token = f"RMP-REMOTE-{rid}-{label.upper()}"
         result.extend([
             ("nat", "PREROUTING", ["-s", source, "-p", "tcp", "--dport", str(external), "-m", "comment", "--comment", token, "-j", "DNAT", "--to-destination", f"{peer}:{internal}"], "insert"),

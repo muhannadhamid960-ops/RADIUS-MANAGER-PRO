@@ -890,7 +890,7 @@ async def router_ppp_active(router_id:int,request:Request,db:Session=Depends(db_
 @app.delete("/api/routers/{router_id}/ppp-active/{session_id}")
 async def router_disconnect_ppp(router_id:int,session_id:str,request:Request,db:Session=Depends(db_session)):
     claims=_vpn_operator(request)
-    if not re.fullmatch(r"\\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
+    if not re.fullmatch(r"\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
     router=db.get(MikrotikRouter,router_id)
     if router is None: raise HTTPException(404,"الراوتر غير موجود")
     base,username,password=_router_credentials(router)

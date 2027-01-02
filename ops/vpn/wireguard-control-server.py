@@ -37,7 +37,7 @@ def handle(conn):
         response(conn, {"success": False, "error": "Unsupported request fields"})
         return
     action = request.get("action")
-    if action not in {"status", "start", "stop", "restart", "apply"}:
+    if action not in {"status", "peers", "start", "stop", "restart", "apply"}:
         response(conn, {"success": False, "error": "Unsupported action"})
         return
     if action == "apply":

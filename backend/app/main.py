@@ -1239,7 +1239,7 @@ def _vpn_server_public(item:VPNServerSetting):
 def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_session)):
     claims=_vpn_operator(request)
     action=payload.get("action") if isinstance(payload,dict) else None
-    if action not in {"status","start","stop","restart","apply"}:
+    if action not in {"status","peers","start","stop","restart","apply"}:
         raise HTTPException(422,"إجراء WireGuard غير مسموح")
     config_input=None
     if action=="apply":
@@ -1295,6 +1295,14 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         raise HTTPException(503,"مدير WireGuard غير مثبت أو لم يستجب؛ شغّل مثبت مدير VPN أولاً")
     if not result.get("success"):
         raise HTTPException(503,"تعذر تنفيذ إجراء WireGuard. تحقق من تثبيت المدير وحالة الخدمة وسجلات النظام.")
+    if action=="peers":
+        try:
+            peers=json.loads(result.get("output","[]"))
+        except (ValueError,TypeError):
+            raise HTTPException(503,"تعذر تحليل بيانات أقران WireGuard")
+        if not isinstance(peers,list):
+            raise HTTPException(503,"بيانات أقران WireGuard غير صالحة")
+        return {"action":"peers","peers":peers}
     if action=="status":
         output=result.get("output","").strip()
         state=output if output in {"active","inactive","failed","activating","deactivating"} else "unknown"

@@ -1088,7 +1088,7 @@ def save_vpn_server_settings(protocol:str,payload:VPNServerSettingIn,request:Req
         raise HTTPException(422,"حدد من 1 إلى 4 عناوين DNS")
     if protocol=="sstp":
         _validate_vpn_endpoint(payload.domain)
-        if not payload.certificate_path.startswith("/") or any(ch in payload.certificate_path for ch in "\\n\\r;") or ".." in payload.certificate_path.split("/"):
+        if not payload.certificate_path.startswith("/") or any(ch in payload.certificate_path for ch in "\n\r;") or ".." in payload.certificate_path.split("/"):
             raise HTTPException(422,"مسار شهادة SSTP يجب أن يكون مساراً مطلقاً وآمناً على Ubuntu")
     if protocol=="l2tp" and len(payload.shared_secret)<16:
         raise HTTPException(422,"مفتاح IPsec المشترك يجب ألا يقل عن 16 حرفاً")

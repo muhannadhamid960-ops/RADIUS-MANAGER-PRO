@@ -77,6 +77,16 @@ else
   exit 1
 fi
 
+# Provision the dedicated local FreeRADIUS client once for ACCEL-PPP.
+# Existing installations retain their current RADIUS database and secrets.
+if ! grep -q '^RMP_ACCEL_RADIUS_SECRET=' "$ENV_FILE"; then
+  bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+
 # Install ACCEL-PPP and strongSwan for the L2TPv2/SSTP server components.
 # The installer builds the daemon but deliberately does not configure/start VPN listeners.
 if [[ -x "$APP_DIR/ops/vpn/install-accel-ppp.sh" ]]; then

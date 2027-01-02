@@ -44,7 +44,7 @@ jobs:
           python ops/vpn/test_accel_ppp_manager.py
           python ops/vpn/test_accel_ppp_control_server.py
           python ops/vpn/test_wireguard_manager.py
-          python ops/vpn/test_remote_port_forward_manager.py
+          python ops/vpn/test_rmp_remote_port_forward_manager.py
       - name: Test updater production environment guard
         run: sudo bash ops/tests/test-update-env.sh
       - name: Run installation preflight

@@ -1096,7 +1096,7 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                         "full_name":subscriber.full_name if subscriber else None,
                         "phone":subscriber.phone if subscriber else None,
                         "framed_ip":str(row.get("framedipaddress") or ""),
-                        "started_at":started.isoformat() if started else None,
+                        "started_at":started.isoformat() if hasattr(started,"isoformat") else (str(started) if started else None),
                         "session_seconds":int(row.get("acctsessiontime") or 0),
                         "rx_bytes":(int(row.get("acctinputgigawords") or 0)<<32)+int(row.get("acctinputoctets") or 0),
                         "tx_bytes":(int(row.get("acctoutputgigawords") or 0)<<32)+int(row.get("acctoutputoctets") or 0),

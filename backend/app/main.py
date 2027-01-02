@@ -2736,6 +2736,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     if server_ip!="10.99.0.1":
         raise HTTPException(409,"تحويل المنافذ يتطلب بوابة VPN ثابتة 10.99.0.1")
     was_active=router.remote_forward_active
+    source_for_audit=router.remote_access_cidr
     if payload.action=="activate":
         try:
             allowed_source=ipaddress.ip_network(payload.source_cidr.strip(),strict=False)
@@ -2743,6 +2744,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
                 raise ValueError()
         except ValueError:
             raise HTTPException(422,"أدخل عنوان IP عاماً أو شبكة عامة موثوقة بصيغة CIDR وببادئة /16 أو أضيق")
+        source_for_audit=str(allowed_source)
         if router.remote_forward_active and router.remote_access_cidr!=str(allowed_source):
             raise HTTPException(409,"أوقف تحويل المنافذ الحالي قبل تغيير شبكة السماح")
         if router.connection_status!="online":
@@ -2767,13 +2769,13 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
         router.remote_access_cidr=""
         action_name="router.remote_port_forward_deactivated"
     db.add(AuditEvent(actor=claims.get("sub","admin"),action=action_name,target=router.name,
-        details=f"vpn_ip={router.vpn_ip};api_port={router.remote_api_port};winbox_port={router.remote_winbox_port};source_cidr={router.remote_access_cidr}"))
+        details=f"vpn_ip={router.vpn_ip};api_port={router.remote_api_port};winbox_port={router.remote_winbox_port};source_cidr={source_for_audit}"))
     try:
         db.commit()
     except Exception as exc:
         db.rollback()
         try:
-            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip)
+            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,source_for_audit)
         except Exception:
             raise HTTPException(503,"فشل حفظ حالة تحويل المنافذ وتعذر إعادة مزامنة قواعد الخادم؛ يلزم فحص قواعد NAT") from exc
         raise HTTPException(503,"تعذر حفظ حالة تحويل المنافذ؛ تمت إعادة قواعد الخادم إلى حالتها السابقة") from exc

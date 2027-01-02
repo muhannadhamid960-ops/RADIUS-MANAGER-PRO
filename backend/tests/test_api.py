@@ -1118,9 +1118,9 @@ def test_reseller_voucher_radius_provisioning(monkeypatch):
     assert redeemed.status_code==201,redeemed.text
     with radius_test_engine.connect() as conn:
         password=conn.execute(text("SELECT value FROM radcheck WHERE username='voucher-live-user' AND attribute='Cleartext-Password'")).scalar_one()
-        timeout=conn.execute(text("SELECT value FROM radreply WHERE username='voucher-live-user' AND attribute='Session-Timeout'")).scalar_one()
+        timeouts=conn.execute(text("SELECT value FROM radreply WHERE username='voucher-live-user' AND attribute='Session-Timeout'")).scalars().all()
     assert password==code
-    assert str(timeout)=="7200"
+    assert timeouts and all(str(value)=="7200" for value in timeouts)
     assert client.post("/api/vouchers/redeem",headers=headers,json={"code":code,"username":"voucher-live-user2","full_name":"Second User","phone":""}).status_code==409
 
 

@@ -873,7 +873,8 @@ def _router_credentials(router:MikrotikRouter):
 @app.get("/api/routers")
 def list_routers(db:Session=Depends(db_session)):
     rows=db.query(MikrotikRouter).order_by(MikrotikRouter.id.desc()).limit(100).all()
-    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_forward_active":r.remote_forward_active,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
+    endpoints={item.protocol:item.endpoint for item in db.query(VPNServerSetting).all()}
+    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_host":endpoints.get(r.vpn_protocol,""),"remote_forward_active":r.remote_forward_active,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
 
 @app.post("/api/routers",status_code=201)
 def create_router(payload:RouterIn,db:Session=Depends(db_session)):

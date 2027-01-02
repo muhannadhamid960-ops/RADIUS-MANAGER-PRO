@@ -372,8 +372,8 @@ class VPNProfileIn(BaseModel):
     allowed_addresses:str=Field(default="0.0.0.0/0",max_length=255)
     server_public_key:str=Field(default="",max_length=128)
     username:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.@-]{2,64}$")
-    password:str=Field(default="",max_length=128)
-    ipsec_secret:str=Field(default="",max_length=128)
+    password:str=Field(default="",max_length=128,pattern=r"^[^\x00-\x1f\x7f]*$")
+    ipsec_secret:str=Field(default="",max_length=128,pattern=r"^[^\x00-\x1f\x7f]*$")
 
 class VPNClientIn(BaseModel):
     router_id:int=Field(gt=0)
@@ -399,7 +399,7 @@ class VPNServerSettingIn(BaseModel):
     domain:str=Field(default="",max_length=255)
     certificate_path:str=Field(default="",max_length=512)
     certificate_key_path:str=Field(default="",max_length=512)
-    shared_secret:str=Field(default="",max_length=128)
+    shared_secret:str=Field(default="",max_length=128,pattern=r"^[^\x00-\x1f\x7f]*$")
 
 class NASIn(BaseModel):
     ip_address:str=Field(min_length=3,max_length=45)

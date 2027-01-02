@@ -648,3 +648,30 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
         "certificate_path":"/tmp/../etc/passwd"
     })
     assert unsafe.status_code==422
+
+
+
+def test_wireguard_server_config_preview_redacts_private_key(monkeypatch):
+    from app.security import _password_hash
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    saved=client.put("/api/vpn/server-settings/wireguard",headers=headers,json={
+        "protocol":"wireguard","endpoint":"vpn.example.test","listen_port":51820,
+        "server_interface":"10.210.0.1/24","client_pool":"10.210.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1420
+    })
+    assert saved.status_code==200
+    preview=client.get("/api/vpn/server-config/wireguard",headers=headers)
+    assert preview.status_code==200
+    data=preview.json()
+    assert data["private_key_included"] is False
+    assert "PrivateKey = [REDACTED" in data["config_preview"]
+    assert data["peer_count"]==0
+    assert data["service_state"]=="not_installed_or_unverified"
+    assert client.get("/api/vpn/server-config/wireguard").status_code==401

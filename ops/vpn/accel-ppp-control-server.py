@@ -12,7 +12,7 @@ ACTIONS = {"status", "validate", "apply", "start", "stop", "restart"}
 
 
 def send(conn, data):
-    conn.sendall((json.dumps(data, ensure_ascii=False) + "\\n").encode("utf-8"))
+    conn.sendall((json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def handle(conn):
@@ -23,13 +23,13 @@ def handle(conn):
         if not chunk:
             break
         raw.extend(chunk)
-        if b"\\n" in chunk:
+        if b"\n" in chunk:
             break
-    if len(raw) > MAX_REQUEST or b"\\n" not in raw:
+    if len(raw) > MAX_REQUEST or b"\n" not in raw:
         send(conn, {"success": False, "error": "Invalid or oversized request"})
         return
     try:
-        request = json.loads(bytes(raw).split(b"\\n", 1)[0].decode("utf-8"))
+        request = json.loads(bytes(raw).split(b"\n", 1)[0].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         send(conn, {"success": False, "error": "Invalid request"})
         return

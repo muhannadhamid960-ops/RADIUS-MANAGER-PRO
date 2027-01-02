@@ -993,6 +993,39 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
             "tunnel_ip":item.tunnel_ip,"status":item.status,
             "message":"تم تسجيل عميل VPN وتشفير بياناته. لم يتم إعداد الخادم أو تنفيذ الاتصال بعد."}
 
+@app.post("/api/vpn/clients/{client_id}/ping")
+def ping_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    item=db.get(VPNClient,client_id)
+    if item is None: raise HTTPException(404,"عميل VPN غير موجود")
+    try:
+        target=ipaddress.ip_address(item.tunnel_ip)
+        if target.version!=4 or target.is_unspecified or target.is_multicast or target.is_loopback:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422,"عنوان النفق المخزن غير صالح للفحص")
+    ping_bin=shutil.which("ping")
+    if not ping_bin:
+        raise HTTPException(503,"أداة ping غير مثبتة على خادم Ubuntu")
+    try:
+        result=subprocess.run([ping_bin,"-n","-c","3","-W","2","-w","8",str(target)],
+            capture_output=True,text=True,timeout=10,check=False)
+    except subprocess.TimeoutExpired:
+        return {"client_id":item.id,"target":str(target),"reachable":False,
+                "packet_loss_percent":100,"latency_ms":None,"status":"timeout",
+                "message":"انتهت مهلة اختبار Ping دون استجابة"}
+    output=(result.stdout or "")+"\n"+(result.stderr or "")
+    loss_match=re.search(r"(\\d+(?:\\.\\d+)?)%\\s*packet loss",output,re.I)
+    latency_match=re.search(r"(?:rtt|round-trip)\\s+min/avg/max/(?:mdev|stddev)\\s*=\\s*[\\d.]+/([\\d.]+)/",output,re.I)
+    loss=float(loss_match.group(1)) if loss_match else (0.0 if result.returncode==0 else 100.0)
+    latency=float(latency_match.group(1)) if latency_match and loss<100 else None
+    reachable=result.returncode==0 and loss<100
+    return {"client_id":item.id,"target":str(target),"reachable":reachable,
+            "packet_loss_percent":loss,"latency_ms":latency,
+            "status":"reachable" if reachable else "unreachable",
+            "message":"تم استلام رد Ping" if reachable else "لا توجد استجابة من عنوان النفق"}
+
+
 @app.get("/api/vpn/clients/{client_id}/routeros-script")
 def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)

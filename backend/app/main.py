@@ -353,7 +353,7 @@ class RouterIn(BaseModel):
     password:str=Field(min_length=8,max_length=128)
 
 class RemoteVPNProvisionIn(BaseModel):
-    protocol:str=Field(pattern="^(wireguard|sstp)$")
+    protocol:str=Field(pattern="^(wireguard|l2tp|sstp)$")
     client_type:str=Field(default="managed_nas",pattern="^(managed_nas|monitor_only)$")
 
 class RemotePortForwardIn(BaseModel):
@@ -1436,8 +1436,8 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
     try:
         if client_protocol=="wireguard":
             wireguard_server_action({"action":"apply"},request,db)
-        elif client_protocol=="sstp":
-            accel_result=_apply_accel_ppp_configuration("sstp",request,db)
+        elif client_protocol in {"l2tp","sstp"}:
+            accel_result=_apply_accel_ppp_configuration(client_protocol,request,db)
             server_config_ready=accel_result["state"] in {"applied","configured"}
         else:
             server_config_ready=True
@@ -2534,7 +2534,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
     key=os.getenv("RADIUS_FERNET_KEY","")
     if not key:
         raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
-    radius_required=payload.protocol=="sstp" or payload.client_type=="managed_nas"
+    radius_required=payload.protocol in {"l2tp","sstp"} or payload.client_type=="managed_nas"
     if radius_required and radius_engine is None:
         raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ؛ لا يمكن إنشاء بيانات مصادقة SSTP أو NAS")
     radius_inserted=False
@@ -2547,7 +2547,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         if not radius_inserted or radius_engine is None:
             return
         with radius_engine.begin() as conn:
-            if payload.protocol=="sstp" and credentials:
+            if payload.protocol in {"l2tp","sstp"} and credentials:
                 conn.execute(text("DELETE FROM radcheck WHERE username=:username AND attribute='Cleartext-Password' AND value=:password"),
                     {"username":credentials.get("username",""),"password":credentials.get("password","")})
                 conn.execute(text("DELETE FROM radreply WHERE username=:username AND attribute='Framed-IP-Address' AND value=:ip"),
@@ -2588,7 +2588,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         router.wg_public_key=client_public if payload.protocol=="wireguard" else ""
         router.encrypted_wg_private_key=service.encrypt(credentials.get("client_private_key","")) if payload.protocol=="wireguard" else ""
         router.vpn_username=credentials.get("username","")
-        router.encrypted_vpn_password=service.encrypt(credentials.get("password","")) if payload.protocol=="sstp" else ""
+        router.encrypted_vpn_password=service.encrypt(credentials.get("password","")) if payload.protocol in {"l2tp","sstp"} else ""
         router.remote_api_port=api_port
         router.remote_winbox_port=winbox_port
         router.connection_status="pending"
@@ -2596,10 +2596,10 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         db.flush()
         if radius_required:
             with radius_engine.begin() as conn:
-                if payload.protocol=="sstp":
+                if payload.protocol in {"l2tp","sstp"}:
                     exists_user=conn.execute(text("SELECT id FROM radcheck WHERE username=:username LIMIT 1"),{"username":credentials["username"]}).first()
                     if exists_user:
-                        raise HTTPException(409,"اسم مستخدم SSTP موجود مسبقاً في FreeRADIUS")
+                        raise HTTPException(409,"اسم مستخدم PPP موجود مسبقاً في FreeRADIUS")
                     conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:username,'Cleartext-Password',':=',:password)"),{"username":credentials["username"],"password":credentials["password"]})
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:username,'Framed-IP-Address',':=',:ip)"),{"username":credentials["username"],"ip":vpn_ip})
                 if payload.client_type=="managed_nas":
@@ -2620,6 +2620,17 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                 wireguard_server_action({"action":"apply"},request,db)
                 server_peer_status="applied"
                 server_apply_message="تم تطبيق Peer على خادم WireGuard وإعادة تحميل الخدمة."
+            elif payload.protocol=="l2tp":
+                l2tp_ipsec_action({"action":"apply"},request,db)
+                ipsec_status=l2tp_ipsec_action({"action":"status"},request,db)
+                if ipsec_status.get("service_state")=="active":
+                    accel_result=_apply_accel_ppp_configuration("l2tp",request,db)
+                    server_peer_status=accel_result["state"]
+                    server_apply_message=accel_result["message"]
+                else:
+                    accel_ppp_server_action({"action":"apply","protocol":"l2tp"},request,db)
+                    server_peer_status="configured"
+                    server_apply_message="تم تجهيز إعداد L2TP وIPsec، لكن خدمة IPsec ليست نشطة؛ شغّل IPsec ثم طبّق/شغّل خادم L2TP."
             else:
                 accel_result=_apply_accel_ppp_configuration("sstp",request,db)
                 server_peer_status=accel_result["state"]
@@ -2635,6 +2646,13 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                 f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\n"
                 f"/ip address remove [find interface={q(iface)}]\n/ip address add address={q(vpn_ip+'/32')} interface={q(iface)}\n"
                 f"/interface wireguard peers remove [find interface={q(iface)}]\n/interface wireguard peers add interface={q(iface)} public-key={q(settings.public_key)} endpoint-address={q(endpoint)} endpoint-port={settings.listen_port} allowed-address={q(server_ip+'/32')} persistent-keepalive=25")
+        elif payload.protocol=="l2tp":
+            try:
+                ipsec_secret=Fernet(key.encode()).decrypt(settings.encrypted_secret.encode()).decode("utf-8")
+            except (InvalidToken,AttributeError,UnicodeDecodeError):
+                raise HTTPException(503,"تعذر فك تشفير مفتاح IPsec؛ لم يتم تضمينه في أمر الراوتر")
+            script=(f"/interface l2tp-client remove [find name={q(iface)}]\n"
+                f"/interface l2tp-client add name={q(iface)} connect-to={q(endpoint)} port={settings.listen_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(ipsec_secret)} profile=default-encryption add-default-route=no disabled=no")
         else:
             script=(f"/interface sstp-client remove [find name={q(iface)}]\n"
                 f"/interface sstp-client add name={q(iface)} connect-to={q(endpoint)} port={settings.listen_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no")

@@ -609,6 +609,14 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     created = client.post("/api/vpn/clients", headers=headers, json=payload)
     assert created.status_code == 201
     assert created.json()["client_type"] == "managed_nas"
+
+    # Existing clients must remain inside any subsequently saved server pool.
+    conflicting_pool=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
+        "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
+        "server_interface":"10.201.0.1/24","client_pool":"10.202.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"Long-IPsec-Secret-123!"
+    })
+    assert conflicting_pool.status_code==409
     listed = client.get("/api/vpn/clients?protocol=l2tp", headers=headers)
     assert listed.status_code == 200
     assert listed.json()[0]["tunnel_ip"] == "10.201.0.10"

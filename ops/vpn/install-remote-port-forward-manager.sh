@@ -48,7 +48,26 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/run
+ReadWritePaths=/run /var/lib/rmp-remote-port-forward
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/rmp-remote-port-forward-restore.service <<'UNIT'
+[Unit]
+Description=Restore explicitly enabled RMP remote router port forwarding
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rmp-remote-port-forward restore
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/rmp-remote-port-forward
 CapabilityBoundingSet=CAP_NET_ADMIN
 AmbientCapabilities=CAP_NET_ADMIN
 [Install]
@@ -57,4 +76,5 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable --now rmp-remote-port-forward.socket
+systemctl enable rmp-remote-port-forward-restore.service
 echo "تم تثبيت مدير تحويل المنافذ. لم تُضف أي قاعدة Firewall ولم يتم تفعيل IPv4 forwarding."

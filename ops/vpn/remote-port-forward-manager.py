@@ -27,7 +27,7 @@ def run(args):
 
 
 def validate(data):
-    if not isinstance(data, dict) or set(data) != {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port"}:
+    if not isinstance(data, dict) or set(data) != {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}:
         raise ValueError("Invalid port-forward request fields")
     rid = data["router_id"]
     if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= 2147483647:
@@ -44,18 +44,21 @@ def validate(data):
         raise ValueError("Winbox port is outside the reserved range")
     if api_port == winbox_port:
         raise ValueError("Remote ports must be unique")
-    return rid, str(peer), str(gateway), api_port, winbox_port
+    source = ipaddress.ip_network(data["source_cidr"], strict=False)
+    if source.version != 4 or source.prefixlen < 16 or not source.network_address.is_global:
+        raise ValueError("Source allowlist must be a public IPv4 network /16 or narrower")
+    return rid, str(peer), str(gateway), api_port, winbox_port, str(source)
 
 
 def rules(data):
-    rid, peer, gateway, api_port, winbox_port = validate(data)
+    rid, peer, gateway, api_port, winbox_port, source = validate(data)
     result = []
     for label, external, internal in (("api", api_port, 8728), ("winbox", winbox_port, 8291)):
         token = f"RMP-REMOTE-{rid}-{label.upper()}"
         result.extend([
-            ("nat", "PREROUTING", ["-p", "tcp", "--dport", str(external), "-m", "comment", "--comment", token, "-j", "DNAT", "--to-destination", f"{peer}:{internal}"], "insert"),
-            ("filter", "FORWARD", ["-p", "tcp", "-d", peer, "--dport", str(internal), "-m", "conntrack", "--ctstate", "NEW,ESTABLISHED,RELATED", "-m", "comment", "--comment", token, "-j", "ACCEPT"], "insert"),
-            ("nat", "POSTROUTING", ["-p", "tcp", "-d", peer, "--dport", str(internal), "-m", "comment", "--comment", token, "-j", "SNAT", "--to-source", gateway], "insert"),
+            ("nat", "PREROUTING", ["-s", source, "-p", "tcp", "--dport", str(external), "-m", "comment", "--comment", token, "-j", "DNAT", "--to-destination", f"{peer}:{internal}"], "insert"),
+            ("filter", "FORWARD", ["-s", source, "-p", "tcp", "-d", peer, "--dport", str(internal), "-m", "conntrack", "--ctstate", "NEW,ESTABLISHED,RELATED", "-m", "comment", "--comment", token, "-j", "ACCEPT"], "insert"),
+            ("nat", "POSTROUTING", ["-s", source, "-p", "tcp", "-d", peer, "--dport", str(internal), "-m", "comment", "--comment", token, "-j", "SNAT", "--to-source", gateway], "insert"),
             ("filter", "FORWARD", ["-p", "tcp", "-s", peer, "--sport", str(internal), "-d", gateway, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-m", "comment", "--comment", token + "-RETURN", "-j", "ACCEPT"], "insert"),
         ])
     return result

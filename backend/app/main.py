@@ -879,7 +879,13 @@ def vpn_routeros_script(profile_id:int,request:Request,db:Session=Depends(db_ses
             raise HTTPException(422,"ولّد إعداد خادم WireGuard أولاً حتى يتم إنشاء مفتاح الخادم")
         if not item.interface_address:
             raise HTTPException(422,"أدخل عنوان IP للواجهة مثل 10.200.0.2/24 قبل توليد الأوامر")
-        script=f"/interface wireguard add name={q(iface)} comment={q('RADIUS Manager Pro VPN')}\n/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.allowed_addresses or '0.0.0.0/0')} persistent-keepalive=25\n/ip address add address={q(item.interface_address)} interface={q(iface)}\n/interface wireguard print detail where name={q(iface)}"
+        if not credentials.get("client_private_key"):
+            raise HTTPException(422,"ولّد إعداد خادم WireGuard من النظام أولاً لإنشاء مفاتيح الخادم والراوتر")
+        client_ip=ipaddress.ip_interface(item.interface_address).ip
+        network=ipaddress.ip_interface(item.interface_address).network
+        server_ip=network.network_address+1
+        if client_ip==server_ip: server_ip=network.network_address+2
+        script=f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro VPN client')}\\n/ip address add address={q(item.interface_address)} interface={q(iface)}\\n/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.allowed_addresses or str(network))} persistent-keepalive=25\\n/interface wireguard print detail where name={q(iface)}"
     elif item.protocol=="l2tp":
         script=f"/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
     else:
@@ -917,25 +923,29 @@ def vpn_server_config(profile_id:int,request:Request,db:Session=Depends(db_sessi
                 raise ValueError("لا يوجد عنوان خادم متاح ضمن الشبكة")
         except ValueError:
             raise HTTPException(422,"عنوان WireGuard غير صالح أو لا يترك عنواناً للخادم")
-        if not credentials.get("server_private_key"):
-            private=x25519.X25519PrivateKey.generate()
-            private_raw=private.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
-            public_raw=private.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-            credentials["server_private_key"]=base64.b64encode(private_raw).decode()
-            item.server_public_key=base64.b64encode(public_raw).decode()
+        if not credentials.get("server_private_key") or not credentials.get("client_private_key"):
+            server_private=x25519.X25519PrivateKey.generate()
+            client_private=x25519.X25519PrivateKey.generate()
+            def wg_keys(pair):
+                private_raw=pair.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
+                public_raw=pair.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+                return base64.b64encode(private_raw).decode(),base64.b64encode(public_raw).decode()
+            credentials["server_private_key"],server_public=wg_keys(server_private)
+            credentials["client_private_key"],credentials["client_public_key"]=wg_keys(client_private)
+            item.server_public_key=server_public
             item.encrypted_credentials=cipher.encrypt(json.dumps(credentials).encode()).decode()
-            db.add(AuditEvent(actor=decode_token(request.headers.get("authorization","")[7:])["sub"],action="vpn.server_generated",target=item.name,details="protocol=wireguard"))
+            db.add(AuditEvent(actor=decode_token(request.headers.get("authorization","")[7:])["sub"],action="vpn.server_generated",target=item.name,details="protocol=wireguard;server_and_router_keys_generated"))
             db.commit()
         files["/etc/wireguard/wg0.conf"]=(
-            "[Interface]\n"
-            f"Address = {server_ip}/{network.prefixlen}\n"
-            f"ListenPort = {item.endpoint_port}\n"
-            f"PrivateKey = {credentials['server_private_key']}\n\n"
-            "[Peer]\n"
-            "PublicKey = <MIKROTIK_CLIENT_PUBLIC_KEY>\n"
-            f"AllowedIPs = {client_iface.ip}/32\n"
+            "[Interface]\\n"
+            f"Address = {server_ip}/{network.prefixlen}\\n"
+            f"ListenPort = {item.endpoint_port}\\n"
+            f"PrivateKey = {credentials['server_private_key']}\\n\\n"
+            "[Peer]\\n"
+            f"PublicKey = {credentials['client_public_key']}\\n"
+            f"AllowedIPs = {client_iface.ip}/32\\n"
         )
-        notes.append(f"بعد إنشاء واجهة WireGuard على MikroTik انسخ مفتاحها العام إلى MIKROTIK_CLIENT_PUBLIC_KEY. افتح UDP/{item.endpoint_port} في الجدار الناري ثم فعّل wg-quick@wg0.")
+        notes.append(f"تم إنشاء مفاتيح الخادم والراوتر داخل النظام. انسخ ملف wg0.conf إلى Ubuntu ثم افتح UDP/{item.endpoint_port} وفعّل خدمة wg-quick@wg0. ولّد سكربت MikroTik من زر ربط الراوتر.")
     elif item.protocol=="l2tp":
         if not credentials.get("username") or not credentials.get("password") or not credentials.get("ipsec_secret"):
             raise HTTPException(422,"بيانات L2TP/IPsec غير مكتملة")

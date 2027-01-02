@@ -867,7 +867,8 @@ async def probe_router(router_id:int,db:Session=Depends(db_session)):
         raise HTTPException(502,"تعذر الاتصال بالراوتر عبر HTTPS REST API")
 
 @app.get("/api/routers/{router_id}/ppp-active")
-async def router_ppp_active(router_id:int,db:Session=Depends(db_session)):
+async def router_ppp_active(router_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
     router=db.get(MikrotikRouter,router_id)
     if router is None: raise HTTPException(404,"الراوتر غير موجود")
     base,username,password=_router_credentials(router)
@@ -875,23 +876,46 @@ async def router_ppp_active(router_id:int,db:Session=Depends(db_session)):
         async with httpx.AsyncClient(verify=True,timeout=5.0,auth=(username,password)) as client:
             response=await client.get(base+"/rest/ppp/active")
         response.raise_for_status()
-        return response.json()
+        sessions=response.json()
+        if not isinstance(sessions,list):
+            raise HTTPException(502,"أعاد الراوتر صيغة غير متوقعة لقائمة جلسات PPP")
+        return sessions
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502,f"تعذر قراءة جلسات PPP: HTTP {exc.response.status_code}")
     except httpx.HTTPError:
         raise HTTPException(502,"تعذر قراءة جلسات PPP من الراوتر")
 
 @app.delete("/api/routers/{router_id}/ppp-active/{session_id}")
-async def router_disconnect_ppp(router_id:int,session_id:str,db:Session=Depends(db_session)):
-    if not re.fullmatch(r"\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
+async def router_disconnect_ppp(router_id:int,session_id:str,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    if not re.fullmatch(r"\\*[0-9A-Fa-f]+",session_id): raise HTTPException(422,"معرف جلسة PPP غير صالح")
     router=db.get(MikrotikRouter,router_id)
     if router is None: raise HTTPException(404,"الراوتر غير موجود")
     base,username,password=_router_credentials(router)
     try:
-        async with httpx.AsyncClient(verify=True,timeout=5.0,auth=(username,password)) as client:
+        async with httpx.AsyncClient(verify=True,timeout=7.0,auth=(username,password)) as client:
+            listing=await client.get(base+"/rest/ppp/active")
+            listing.raise_for_status()
+            sessions=listing.json()
+            if not isinstance(sessions,list):
+                raise HTTPException(502,"أعاد الراوتر صيغة غير متوقعة لقائمة جلسات PPP")
+            target=next((item for item in sessions if isinstance(item,dict) and item.get(".id")==session_id),None)
+            if target is None:
+                raise HTTPException(404,"جلسة PPP غير موجودة أو انتهت بالفعل؛ حدّث قائمة الجلسات")
             response=await client.delete(base+"/rest/ppp/active/"+quote(session_id,safe="*"))
-        response.raise_for_status()
-        return {"disconnected":True,"session_id":session_id}
+            response.raise_for_status()
+        db.add(AuditEvent(actor=claims.get("sub","admin"),action="router.ppp.disconnect",
+            target=router.name,details="Disconnected PPP session "+session_id+" for "+str(target.get("name","unknown"))))
+        db.commit()
+        return {"disconnected":True,"session_id":session_id,"username":target.get("name")}
+    except HTTPException:
+        raise
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502,f"تعذر تنفيذ أمر PPP على الراوتر: HTTP {exc.response.status_code}")
     except httpx.HTTPError:
-        raise HTTPException(502,"تعذر فصل جلسة PPP من الراوتر")
+        raise HTTPException(502,"تعذر الاتصال بالراوتر لإدارة جلسة PPP")
 
 @app.get("/api/vpn/server-endpoint")
 async def detect_vpn_server_endpoint(request:Request):

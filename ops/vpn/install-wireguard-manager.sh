@@ -21,9 +21,11 @@ if ! command -v apt-get >/dev/null 2>&1; then
   exit 1
 fi
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y wireguard-tools
+if ! command -v wg >/dev/null 2>&1 || ! command -v wg-quick >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update
+  apt-get install -y wireguard-tools
+fi
 
 install -d -o root -g root -m 0750 /usr/local/libexec
 install -o root -g root -m 0750 "$MANAGER_SOURCE" "$INSTALL_PATH"

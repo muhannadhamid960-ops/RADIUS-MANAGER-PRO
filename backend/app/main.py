@@ -69,6 +69,7 @@ class StaffUser(Base):
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
+    remote_access_cidr:Mapped[str]=mapped_column(String(64),default="")
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
@@ -355,6 +356,7 @@ class RemoteVPNProvisionIn(BaseModel):
 
 class RemotePortForwardIn(BaseModel):
     action:str=Field(pattern="^(activate|deactivate)$")
+    source_cidr:str=Field(default="",max_length=64)
 
 
 class VPNProfileIn(BaseModel):
@@ -875,7 +877,7 @@ def list_routers(request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)
     rows=db.query(MikrotikRouter).order_by(MikrotikRouter.id.desc()).limit(100).all()
     endpoints={item.protocol:item.endpoint for item in db.query(VPNServerSetting).all()}
-    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_host":endpoints.get(r.vpn_protocol,""),"remote_forward_active":r.remote_forward_active,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
+    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_host":endpoints.get(r.vpn_protocol,""),"remote_forward_active":r.remote_forward_active,"remote_access_cidr":r.remote_access_cidr,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
 
 @app.post("/api/routers",status_code=201)
 def create_router(payload:RouterIn,request:Request,db:Session=Depends(db_session)):
@@ -1422,6 +1424,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         router.remote_api_port=None
         router.remote_winbox_port=None
         router.remote_forward_active=False
+        router.remote_access_cidr=""
         router.connection_status="pending"
         router.last_seen_at=None
         db.commit()
@@ -2684,14 +2687,15 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
     if router is None:
         raise HTTPException(404,"الراوتر غير موجود")
     return {"router_id":router.id,"vpn_protocol":router.vpn_protocol,"vpn_ip":router.vpn_ip,
-        "remote_api_port":router.remote_api_port,"remote_winbox_port":router.remote_winbox_port,"remote_forward_active":router.remote_forward_active,
+        "remote_api_port":router.remote_api_port,"remote_winbox_port":router.remote_winbox_port,"remote_forward_active":router.remote_forward_active,"remote_access_cidr":router.remote_access_cidr,
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
 
 
-def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str):
+def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,source_cidr:str|None=None):
     payload={"action":action,"router_id":router.id,"vpn_ip":router.vpn_ip,
         "server_ip":server_ip,"api_port":router.remote_api_port,
-        "winbox_port":router.remote_winbox_port}
+        "winbox_port":router.remote_winbox_port,
+        "source_cidr":source_cidr if source_cidr is not None else router.remote_access_cidr}
     try:
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
             control.settimeout(45)
@@ -2733,6 +2737,14 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
         raise HTTPException(409,"تحويل المنافذ يتطلب بوابة VPN ثابتة 10.99.0.1")
     was_active=router.remote_forward_active
     if payload.action=="activate":
+        try:
+            allowed_source=ipaddress.ip_network(payload.source_cidr.strip(),strict=False)
+            if allowed_source.version!=4 or allowed_source.prefixlen<16 or not allowed_source.network_address.is_global:
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(422,"أدخل عنوان IP عاماً أو شبكة عامة موثوقة بصيغة CIDR وببادئة /16 أو أضيق")
+        if router.remote_forward_active and router.remote_access_cidr!=str(allowed_source):
+            raise HTTPException(409,"أوقف تحويل المنافذ الحالي قبل تغيير شبكة السماح")
         if router.connection_status!="online":
             raise HTTPException(409,"لا يمكن تفعيل الوصول البعيد قبل نجاح فحص منفذ API عبر نفق VPN")
         if not settings.endpoint:
@@ -2743,17 +2755,19 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
                 raise HTTPException(409,"مدير تحويل المنافذ الحالي يدعم عنوان الخادم العام IPv4 فقط")
         except ValueError:
             pass
-        result=_remote_port_forward_control("activate",router,server_ip)
+        result=_remote_port_forward_control("activate",router,server_ip,str(allowed_source))
         router.remote_forward_active=True
+        router.remote_access_cidr=str(allowed_source)
         action_name="router.remote_port_forward_activated"
     else:
         if not router.remote_forward_active:
             return {"success":True,"active":False,"message":"تحويل المنافذ غير مفعّل لهذا الراوتر"}
         result=_remote_port_forward_control("deactivate",router,server_ip)
         router.remote_forward_active=False
+        router.remote_access_cidr=""
         action_name="router.remote_port_forward_deactivated"
     db.add(AuditEvent(actor=claims.get("sub","admin"),action=action_name,target=router.name,
-        details=f"vpn_ip={router.vpn_ip};api_port={router.remote_api_port};winbox_port={router.remote_winbox_port}"))
+        details=f"vpn_ip={router.vpn_ip};api_port={router.remote_api_port};winbox_port={router.remote_winbox_port};source_cidr={router.remote_access_cidr}"))
     try:
         db.commit()
     except Exception as exc:

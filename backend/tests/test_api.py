@@ -1272,3 +1272,39 @@ def test_plan_speed_change_updates_radreply_and_sends_live_coa(monkeypatch):
     with radius_test_engine.connect() as conn:
         rate=conn.execute(text("SELECT value FROM radreply WHERE username='coa-speed-user' AND attribute='Mikrotik-Rate-Limit'")).scalar_one()
     assert rate=="20M/50M"
+
+
+def test_router_vpn_ping_executes_real_icmp_target(monkeypatch):
+    from app.security import _password_hash
+    from types import SimpleNamespace
+    import app.main as api
+    from cryptography.fernet import Fernet
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    router=client.post("/api/routers",headers=headers,json={
+        "name":"ICMP VPN Test Router","address":"192.0.2.99","port":443,
+        "username":"rmp-api","password":"Router-Secret-123!"
+    })
+    assert router.status_code==201
+    db=api.SessionLocal()
+    try:
+        item=db.get(api.MikrotikRouter,router.json()["id"])
+        item.vpn_ip="10.254.254.22"
+        db.commit()
+    finally:
+        db.close()
+    calls=[]
+    monkeypatch.setattr(api.shutil,"which",lambda name,path=None:"/usr/bin/ping" if name=="ping" else None)
+    monkeypatch.setattr(api.subprocess,"run",lambda args,**kwargs:calls.append((args,kwargs)) or SimpleNamespace(
+        returncode=0,stdout="64 bytes from 10.254.254.22: icmp_seq=1 ttl=64 time=1.23 ms",stderr=""
+    ))
+    response=client.post(f"/api/routers/{router.json()['id']}/ping",headers=headers)
+    assert response.status_code==200,response.text
+    assert response.json()["reachable"] is True
+    assert response.json()["latency_ms"]==1.23
+    assert calls[0][0][-1]=="10.254.254.22"
+    assert "-c" in calls[0][0] and "1" in calls[0][0]

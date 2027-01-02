@@ -582,6 +582,11 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     }
     wg_created=client.post("/api/vpn/clients",headers=headers,json=wg_payload)
     assert wg_created.status_code==201
+    wg_list=client.get("/api/vpn/clients?protocol=wireguard",headers=headers)
+    assert wg_list.status_code==200
+    assert 30001 <= wg_list.json()[0]["remote_winbox_port"] <= 40000
+    assert wg_list.json()[0]["remote_winbox_enabled"] is True
+    assert wg_list.json()[0]["remote_winbox_active"] is False
     old_wg_server_key=wg_settings.json()["public_key"]
     wg_rotated=client.post("/api/vpn/server-settings/wireguard/regenerate-keys",headers=headers)
     assert wg_rotated.status_code==200
@@ -590,6 +595,8 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     assert wg_script.status_code==200
     assert wg_rotated.json()["public_key"] in wg_script.json()["routeros_script"]
     assert old_wg_server_key not in wg_script.json()["routeros_script"]
+    assert "/ip service set winbox address=" in wg_script.json()["routeros_script"]
+    assert "RMP-DENY-WAN-MGMT" in wg_script.json()["routeros_script"]
 
     l2tp_settings=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
         "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
@@ -598,8 +605,13 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     })
     assert l2tp_settings.status_code==200
 
+    l2tp_router=client.post("/api/routers",headers=headers,json={
+        "name":"VPN L2TP Router","address":"vpn-l2tp-router.example.test",
+        "port":443,"username":"rmp-api","password":"Router-Secret-456!"
+    })
+    assert l2tp_router.status_code==201
     payload = {
-        "router_id": router.json()["id"], "name": "Branch L2TP",
+        "router_id": l2tp_router.json()["id"], "name": "Branch L2TP",
         "protocol": "l2tp", "client_type": "managed_nas",
         "tunnel_ip": "10.201.0.10", "endpoint": "vpn.example.test",
         "endpoint_port": 1701, "username": "branch-l2tp",
@@ -709,6 +721,17 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
     with api.SessionLocal() as cleanup_db:
         cleanup_db.query(api.VPNClient).filter_by(protocol="wireguard").delete(synchronize_session=False)
         cleanup_db.query(api.VPNServerSetting).filter_by(protocol="wireguard").delete(synchronize_session=False)
+        for router_record in cleanup_db.query(api.MikrotikRouter).filter_by(vpn_protocol="wireguard").all():
+            router_record.vpn_protocol=None
+            router_record.vpn_ip=None
+            router_record.wg_public_key=""
+            router_record.encrypted_wg_private_key=""
+            router_record.remote_api_port=None
+            router_record.remote_winbox_port=None
+            router_record.remote_forward_active=False
+            router_record.remote_access_cidr=""
+            router_record.connection_status="pending"
+            router_record.last_seen_at=None
         cleanup_db.commit()
     login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
     headers={"Authorization":"Bearer "+login.json()["access_token"]}

@@ -2671,9 +2671,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         else:
             script=(f"/interface sstp-client remove [find name={q(iface)}]\n"
                 f"/interface sstp-client add name={q(iface)} connect-to={q(endpoint)} port={settings.listen_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no")
-        script+=("\n/ip service set api disabled=no"
-                 "\n/ip service set winbox disabled=no"
-                 "\n/ip firewall filter remove [find comment=RMP-VPN-MGMT]"
+        script+=("\n/ip firewall filter remove [find comment=RMP-VPN-MGMT]"
                  "\n/ip firewall filter remove [find comment=RMP-DENY-WAN-MGMT]"
                  "\n/ip firewall filter add chain=input src-address="+q(server_ip+"/32")+" protocol=tcp dst-port=8728,8291 action=accept comment=RMP-VPN-MGMT place-before=0")
         if payload.client_type=="managed_nas":

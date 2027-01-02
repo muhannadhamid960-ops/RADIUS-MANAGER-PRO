@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Root-only, narrowly scoped DNAT/SNAT rules for managed MikroTik endpoints."""
+import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+VPN_NET = ipaddress.ip_network("10.99.0.0/16")
+GATEWAY = ipaddress.ip_address("10.99.0.1")
+
+
+def iptables():
+    path = shutil.which("iptables", path="/usr/sbin:/usr/bin:/sbin:/bin")
+    if not path:
+        raise RuntimeError("iptables is not installed")
+    return path
+
+
+def run(args):
+    return subprocess.run(args, text=True, capture_output=True, timeout=12,
+                          env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"})
+
+
+def validate(data):
+    if not isinstance(data, dict) or set(data) != {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port"}:
+        raise ValueError("Invalid port-forward request fields")
+    rid = data["router_id"]
+    if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= 2147483647:
+        raise ValueError("Invalid router id")
+    peer = ipaddress.ip_address(data["vpn_ip"])
+    gateway = ipaddress.ip_address(data["server_ip"])
+    if peer.version != 4 or peer not in VPN_NET or peer == GATEWAY or gateway != GATEWAY:
+        raise ValueError("VPN peer or gateway address is outside the managed VPN network")
+    api_port = data["api_port"]
+    winbox_port = data["winbox_port"]
+    if not isinstance(api_port, int) or isinstance(api_port, bool) or not 20000 <= api_port <= 30000:
+        raise ValueError("API port is outside the reserved range")
+    if not isinstance(winbox_port, int) or isinstance(winbox_port, bool) or not 30001 <= winbox_port <= 40000:
+        raise ValueError("Winbox port is outside the reserved range")
+    if api_port == winbox_port:
+        raise ValueError("Remote ports must be unique")
+    return rid, str(peer), str(gateway), api_port, winbox_port
+
+
+def rules(data):
+    rid, peer, gateway, api_port, winbox_port = validate(data)
+    result = []
+    for label, external, internal in (("api", api_port, 8728), ("winbox", winbox_port, 8291)):
+        token = f"RMP-REMOTE-{rid}-{label.upper()}"
+        result.extend([
+            ("nat", "PREROUTING", ["-p", "tcp", "--dport", str(external), "-m", "comment", "--comment", token, "-j", "DNAT", "--to-destination", f"{peer}:{internal}"], "insert"),
+            ("filter", "FORWARD", ["-p", "tcp", "-d", peer, "--dport", str(internal), "-m", "conntrack", "--ctstate", "NEW,ESTABLISHED,RELATED", "-m", "comment", "--comment", token, "-j", "ACCEPT"], "insert"),
+            ("nat", "POSTROUTING", ["-p", "tcp", "-d", peer, "--dport", str(internal), "-m", "comment", "--comment", token, "-j", "SNAT", "--to-source", gateway], "insert"),
+            ("filter", "FORWARD", ["-p", "tcp", "-s", peer, "--sport", str(internal), "-d", gateway, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-m", "comment", "--comment", token + "-RETURN", "-j", "ACCEPT"], "insert"),
+        ])
+    return result
+
+
+def change(action, data):
+    if action not in {"activate", "deactivate", "status"}:
+        raise ValueError("Unsupported action")
+    planned = rules(data)
+    binary = iptables()
+    if action == "status":
+        present = []
+        for table, chain, args, _ in planned:
+            check = run([binary, "-w", "5", "-t", table, "-C", chain, *args])
+            present.append(check.returncode == 0)
+        return {"active": bool(present) and all(present), "rules_present": sum(present), "rules_expected": len(present)}
+    if action == "activate":
+        if not os.path.exists("/proc/sys/net/ipv4/ip_forward") or open("/proc/sys/net/ipv4/ip_forward", encoding="ascii").read().strip() != "1":
+            raise RuntimeError("IPv4 forwarding is disabled; enable it explicitly after reviewing host routing")
+        completed = []
+        try:
+            for table, chain, args, _ in planned:
+                check = run([binary, "-w", "5", "-t", table, "-C", chain, *args])
+                if check.returncode == 0:
+                    continue
+                add = run([binary, "-w", "5", "-t", table, "-I", chain, "1", *args])
+                if add.returncode:
+                    raise RuntimeError("iptables rejected a managed forwarding rule")
+                completed.append((table, chain, args))
+        except Exception:
+            for table, chain, args in reversed(completed):
+                run([binary, "-w", "5", "-t", table, "-D", chain, *args])
+            raise
+        return {"active": True, "rules_expected": len(planned)}
+    removed = 0
+    for table, chain, args, _ in reversed(planned):
+        while True:
+            result = run([binary, "-w", "5", "-t", table, "-D", chain, *args])
+            if result.returncode:
+                break
+            removed += 1
+    return {"active": False, "rules_removed": removed, "rules_expected": len(planned)}
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit("Must run as root")
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: rmp-remote-port-forward {activate|deactivate|status}")
+    request = json.load(sys.stdin)
+    result = change(sys.argv[1], request)
+    print(json.dumps({"success": True, **result}, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        print(json.dumps({"success": False, "error": str(exc)}, separators=(",", ":")))
+        raise SystemExit(1)

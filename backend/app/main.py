@@ -1112,27 +1112,49 @@ def ping_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)
 def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)
     item=db.get(VPNClient,client_id)
-    if item is None: raise HTTPException(404,"عميل VPN غير موجود")
+    if item is None:
+        raise HTTPException(404,"عميل VPN غير موجود")
     key=os.getenv("RADIUS_FERNET_KEY","")
-    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
-    try: credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
-    except (InvalidToken,ValueError,json.JSONDecodeError): raise HTTPException(503,"تعذر فك تشفير بيانات VPN")
-    def q(value): return '"'+str(value).replace("\\","\\\\").replace('"','\\"')+'"'
+    if not key:
+        raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    try:
+        credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
+    except (InvalidToken,ValueError,json.JSONDecodeError):
+        raise HTTPException(503,"تعذر فك تشفير بيانات VPN")
+    settings=db.query(VPNServerSetting).filter_by(protocol=item.protocol).first()
+    if settings is None:
+        raise HTTPException(409,"إعدادات خادم VPN غير موجودة")
+    server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
+    def q(value):
+        return '"'+str(value).replace("\\","\\\\").replace('"','\\"')+'"'
     iface="rmp-"+item.protocol+"-"+str(item.id)
     if item.protocol=="wireguard":
-        script=(f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\\n"
-                f"/ip address add address={q(item.tunnel_ip+'/32')} interface={q(iface)}\\n"
-                f"/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.tunnel_ip+'/32')} persistent-keepalive=25")
-        warning="أضف المفتاح العام للعميل إلى إعداد Peer على خادم WireGuard قبل تشغيل هذا السكربت؛ لم يتم تفعيل النفق تلقائياً."
+        script=(f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro')}\n"
+                f"/ip address add address={q(item.tunnel_ip+'/32')} interface={q(iface)}\n"
+                f"/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(server_ip+'/32')} persistent-keepalive=25")
+        warning="تحقق من إضافة المفتاح العام للعميل إلى Peer الخادم وتطبيق إعداد WireGuard؛ عنوان الخادم داخل النفق مضاف إلى Allowed Address."
     elif item.protocol=="l2tp":
         script=f"/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
-        warning="تأكد من إعداد مستخدم PPP ومفتاح IPsec على الخادم وفتح منافذ L2TP/IPsec قبل التنفيذ."
+        warning="يجب تشغيل strongSwan وACCEL-PPP L2TP على الخادم قبل تنفيذ الأمر."
     else:
         script=f"/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
-        warning="تأكد من شهادة TLS الموثوقة ومستخدم SSTP على الخادم قبل التنفيذ."
+        warning="تأكد من صلاحية شهادة TLS واسم النطاق الموثوق وتشغيل ACCEL-PPP SSTP."
+    if item.client_type=="managed_nas":
+        radius_secret=credentials.get("radius_secret","")
+        if not radius_secret:
+            raise HTTPException(409,"سر RADIUS الخاص بهذا الراوتر غير موجود؛ أعد إنشاء عميل Managed NAS")
+        script += ("\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+
+                   " service=ppp,hotspot src-address="+q(item.tunnel_ip)+
+                   " timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+
+                   "\n/ppp aaa set use-radius=yes accounting=yes interim-update=5m"+
+                   "\n/ip hotspot profile set [find] use-radius=yes")
+        warning += " أُضيف إعداد RADIUS للراوتر؛ شغّل الأمر على MikroTik لتفعيل Managed NAS وPPP/Hotspot."
+    else:
+        warning += " نوع Monitor Only لا يضيف الراوتر إلى RADIUS ولا يفعّل إدارة المشتركين."
     return {"client_id":item.id,"protocol":item.protocol,"routeros_script":script,
-            "one_line_command":script.replace("\\n",";"),"client_public_key":item.client_public_key,
-            "warning":warning+" Managed NAS/Monitor only محفوظ كنوع إدارة؛ إعداد RADIUS الآلي والمراقبة الحية سيأتيان في المرحلة التالية."}
+            "one_line_command":script.replace("\n",";"),"client_public_key":item.client_public_key,
+            "radius_enabled":item.client_type=="managed_nas","radius_server_ip":server_ip,
+            "warning":warning}
 
 @app.delete("/api/vpn/clients/{client_id}")
 def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)):

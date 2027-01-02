@@ -14,11 +14,11 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
 
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/subscribers").status_code == 401
-    assert client.get("/api/routers").status_code == 403
+    assert client.get("/api/routers").status_code == 401
     assert client.post("/api/routers",json={
         "name":"Unauthenticated Router","address":"unauthorized-router.example.test",
         "port":443,"username":"rmp-api","password":"Router-Secret-123!"
-    }).status_code == 403
+    }).status_code == 401
 
     login = client.post("/api/login", json={
         "username": "admin", "password": "Test-Admin-Password-123!"

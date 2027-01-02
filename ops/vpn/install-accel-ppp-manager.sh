@@ -56,7 +56,7 @@ Accept=no
 WantedBy=sockets.target
 UNIT
 
-cat > /etc/systemd/system/rmp-vpn-accel-ppp-control.service <<'UNIT'
+cat > /etc/systemd/system/rmp-vpn-accel-ppp.service <<'UNIT'
 [Unit]
 Description=RADIUS Manager Pro restricted ACCEL-PPP controller
 Requires=rmp-vpn-accel-ppp.socket

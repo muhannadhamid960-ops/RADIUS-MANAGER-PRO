@@ -955,3 +955,63 @@ def test_radius_coa_port_rejects_invalid_configuration(monkeypatch):
         assert False,"invalid CoA port must be rejected"
     except api.HTTPException as exc:
         assert exc.status_code==503
+
+
+def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkeypatch):
+    from app.security import _password_hash
+    from cryptography.fernet import Fernet
+    import app.main as api
+    from sqlalchemy.pool import StaticPool
+
+    radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT UNIQUE, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    applied=[]
+    monkeypatch.setattr(api,"accel_ppp_server_action",lambda payload,request,db: applied.append(payload) or {"success":True})
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    assert login.status_code==200
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    router=client.post("/api/routers",headers=headers,json={
+        "name":"Remote SSTP Router","address":"remote-sstp-router.example.test",
+        "port":443,"username":"rmp-api","password":"Router-Secret-123!"
+    })
+    assert router.status_code==201
+
+    settings=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
+        "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
+        "server_interface":"10.99.0.1/16","client_pool":"10.99.0.0/16",
+        "dns_servers":"1.1.1.1","mtu":1420,"domain":"vpn.example.test",
+        "certificate_path":"/etc/ssl/certs/rmp-test.pem",
+        "certificate_key_path":"/etc/ssl/private/rmp-test.key"
+    })
+    assert settings.status_code==200
+
+    provision=client.post(f"/api/routers/{router.json()['id']}/remote-vpn/provision",
+        headers=headers,json={"protocol":"sstp","client_type":"monitor_only"})
+    assert provision.status_code==201,provision.text
+    body=provision.json()
+    assert body["vpn_ip"].startswith("10.99.")
+    assert body["server_peer_status"]=="applied"
+    assert "sstp-client" in body["routeros_script"]
+    assert "verify-server-certificate=yes" in body["routeros_script"]
+    assert applied==[{"action":"apply","protocol":"sstp"}]
+
+    with radius_test_engine.connect() as conn:
+        checks=conn.execute(api.text("SELECT username,attribute,value FROM radcheck")).all()
+        replies=conn.execute(api.text("SELECT username,attribute,value FROM radreply")).all()
+    assert len(checks)==1 and checks[0][1]=="Cleartext-Password"
+    assert len(replies)==1 and replies[0][1]=="Framed-IP-Address"
+    assert replies[0][2]==body["vpn_ip"]
+
+    status=client.get(f"/api/routers/{router.json()['id']}/remote-vpn",headers=headers)
+    assert status.status_code==200
+    assert status.json()["vpn_protocol"]=="sstp"
+    assert status.json()["connection_status"]=="pending"

@@ -35,7 +35,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates git cmake build-essential pkg-config \
-  libssl-dev libpcre2-dev strongswan
+  libssl-dev libpcre2-dev strongswan strongswan-starter
 
 install -d -o root -g root -m 0755 "$BUILD_ROOT"
 if [[ ! -d "$SOURCE_DIR/.git" ]]; then

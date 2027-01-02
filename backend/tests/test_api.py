@@ -620,6 +620,18 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     assert live_client["rx_bytes"]==(1<<32)+123
     assert live_client["tx_bytes"]==(2<<32)+456
     assert live_client["sessions"][0]["full_name"]=="VPN Live Subscriber"
+
+    class BrokenRadiusEngine:
+        def connect(self):
+            raise RuntimeError("simulated RADIUS database outage")
+    monkeypatch.setattr(api,"radius_engine",BrokenRadiusEngine())
+    unavailable=client.get("/api/vpn/clients/live-status?protocol=l2tp",headers=headers)
+    assert unavailable.status_code==200
+    unavailable_client=next(item for item in unavailable.json()["items"] if item["id"]==created.json()["id"])
+    assert unavailable_client["tunnel_state"]=="unknown"
+    assert unavailable.json()["radius_available"] is False
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+
     with radius_test_engine.connect() as conn:
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck WHERE username='branch-l2tp'")).scalar()==1
         assert conn.execute(api.text("SELECT value FROM radreply WHERE username='branch-l2tp' AND attribute='Framed-IP-Address'")).scalar()=="10.201.0.10"

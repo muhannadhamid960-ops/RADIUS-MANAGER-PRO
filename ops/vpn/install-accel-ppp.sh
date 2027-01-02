@@ -25,8 +25,12 @@ if [[ "${ID:-}" != "ubuntu" || "${VERSION_ID:-}" != "24.04" ]]; then
   exit 1
 fi
 
-if command -v accel-pppd >/dev/null 2>&1 && [[ -f "$INSTALL_MARKER" ]] && [[ "$(cat "$INSTALL_MARKER")" == "$VERSION" ]]; then
-  echo "ACCEL-PPP $VERSION مثبت بالفعل."
+# Fast path only when both ACCEL-PPP and the exact strongSwan starter unit
+# dependency are already installed. Older installations must still receive it.
+if command -v accel-pppd >/dev/null 2>&1 && [[ -f "$INSTALL_MARKER" ]] \
+  && [[ "$(cat "$INSTALL_MARKER")" == "$VERSION" ]] \
+  && dpkg-query -W -f='${Status}' strongswan-starter 2>/dev/null | grep -qx 'install ok installed'; then
+  echo "ACCEL-PPP $VERSION و strongSwan starter مثبتان بالفعل."
   bash "$(dirname "$0")/install-accel-ppp-manager.sh"
   exit 0
 fi
@@ -36,6 +40,14 @@ apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates git cmake build-essential pkg-config \
   libssl-dev libpcre2-dev strongswan strongswan-starter
+
+# If only the dependency was missing, do not rebuild the already verified daemon.
+if command -v accel-pppd >/dev/null 2>&1 && [[ -f "$INSTALL_MARKER" ]] \
+  && [[ "$(cat "$INSTALL_MARKER")" == "$VERSION" ]]; then
+  echo "تم استكمال تبعيات strongSwan دون إعادة بناء ACCEL-PPP."
+  bash "$(dirname "$0")/install-accel-ppp-manager.sh"
+  exit 0
+fi
 
 install -d -o root -g root -m 0755 "$BUILD_ROOT"
 if [[ ! -d "$SOURCE_DIR/.git" ]]; then

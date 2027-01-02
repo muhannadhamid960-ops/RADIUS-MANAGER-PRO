@@ -688,8 +688,13 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     })
     assert sstp_settings.status_code==200
 
+    sstp_router=client.post("/api/routers",headers=headers,json={
+        "name":"VPN SSTP Router","address":"vpn-sstp-router.example.test",
+        "port":443,"username":"rmp-api","password":"Router-Secret-789!"
+    })
+    assert sstp_router.status_code==201
     monitor_payload = {
-        **payload, "name": "Monitor SSTP", "protocol": "sstp",
+        **payload, "router_id":sstp_router.json()["id"], "name": "Monitor SSTP", "protocol": "sstp",
         "client_type": "monitor_only", "tunnel_ip": "10.202.0.10",
         "endpoint_port": 443, "username": "monitor-sstp",
         "password": "Long-SSTP-Password-123!", "ipsec_secret": ""

@@ -935,14 +935,24 @@ async def detect_vpn_server_endpoint(request:Request):
     if not claims or claims.get("role") not in {"admin","network"}:
         raise HTTPException(403,"اكتشاف عنوان خادم VPN متاح للمدير وفريق الشبكة فقط")
     candidates=[]
+    private_ip=None
     async with httpx.AsyncClient(timeout=4.0,verify=True,follow_redirects=False) as client:
         # Prefer the EC2 metadata service; IMDSv2 avoids relying on public-IP lookup sites.
         try:
             token_response=await client.put("http://169.254.169.254/latest/api/token",headers={"X-aws-ec2-metadata-token-ttl-seconds":"60"})
             if token_response.is_success:
-                metadata=await client.get("http://169.254.169.254/latest/meta-data/public-ipv4",headers={"X-aws-ec2-metadata-token":token_response.text})
+                metadata_headers={"X-aws-ec2-metadata-token":token_response.text}
+                metadata=await client.get("http://169.254.169.254/latest/meta-data/public-ipv4",headers=metadata_headers)
                 if metadata.is_success:
                     candidates.append((metadata.text.strip(),"aws-metadata"))
+                private_metadata=await client.get("http://169.254.169.254/latest/meta-data/local-ipv4",headers=metadata_headers)
+                if private_metadata.is_success:
+                    try:
+                        private_candidate=ipaddress.ip_address(private_metadata.text.strip())
+                        if isinstance(private_candidate,ipaddress.IPv4Address) and private_candidate.is_private:
+                            private_ip=str(private_candidate)
+                    except ValueError:
+                        pass
         except httpx.HTTPError:
             pass
         for url in ("https://api.ipify.org","https://checkip.amazonaws.com"):
@@ -956,7 +966,7 @@ async def detect_vpn_server_endpoint(request:Request):
         try:
             address=ipaddress.ip_address(value)
             if isinstance(address,ipaddress.IPv4Address) and address.is_global:
-                return {"public_ip":str(address),"source":source}
+                return {"public_ip":str(address),"private_ip":private_ip,"source":source}
         except ValueError:
             continue
     raise HTTPException(503,"تعذر اكتشاف عنوان IPv4 عام. تحقق من اتصال الإنترنت أو اربط Elastic IP بخادم Ubuntu")

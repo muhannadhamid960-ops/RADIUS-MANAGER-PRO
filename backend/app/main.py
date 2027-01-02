@@ -2034,6 +2034,7 @@ async def disconnect_radius_user(username:str,request:Request,db:Session=Depends
     with radius_engine.connect() as conn:
         rows=conn.execute(text("SELECT r.acctsessionid,r.nasipaddress,n.secret FROM radacct r LEFT JOIN nas n ON n.nasname=r.nasipaddress WHERE r.username=:u AND r.acctstoptime IS NULL"),{"u":username}).mappings().all()
     if not rows: raise HTTPException(404,"لا توجد جلسات نشطة لهذا المشترك")
+    coa_port=_radius_coa_port()
     results=[]
     for row in rows:
         if not row["secret"]:
@@ -2051,7 +2052,6 @@ async def disconnect_radius_user(username:str,request:Request,db:Session=Depends
                 secret_path=secret_file.name
             os.chmod(secret_path,0o600)
             proc=await asyncio.create_subprocess_exec(
-            coa_port=_radius_coa_port()
                 "radclient","-r","1","-t","3","-S",secret_path,f'{row["nasipaddress"]}:{coa_port}',"disconnect",
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
             )

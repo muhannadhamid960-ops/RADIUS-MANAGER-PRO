@@ -962,6 +962,78 @@ def list_vpn_clients(request:Request,protocol:str|None=None,db:Session=Depends(d
                        "status":item.status,"created_at":item.created_at.isoformat()})
     return result
 
+@app.get("/api/vpn/clients/live-status")
+def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    if protocol and protocol not in {"wireguard","l2tp","sstp"}:
+        raise HTTPException(422,"بروتوكول VPN غير صالح")
+    query=db.query(VPNClient)
+    if protocol:
+        query=query.filter(VPNClient.protocol==protocol)
+    clients=query.order_by(VPNClient.id.desc()).limit(300).all()
+    wg_peers={}
+    wg_available=False
+    if any(x.protocol=="wireguard" for x in clients):
+        try:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+                control.settimeout(12)
+                control.connect("/run/rmp-vpn-wireguard.sock")
+                control.sendall((json.dumps({"action":"peers"})+"\n").encode("utf-8"))
+                raw=control.recv(65536)
+            response=json.loads(raw.split(b"\n",1)[0].decode("utf-8"))
+            if response.get("success"):
+                peer_data=json.loads(response.get("output","[]"))
+                wg_peers={p.get("public_key"):p for p in peer_data if isinstance(p,dict)}
+                wg_available=True
+        except (OSError,ValueError,TypeError,json.JSONDecodeError):
+            pass
+    ppp_clients=[x for x in clients if x.protocol in {"l2tp","sstp"} or x.client_type=="managed_nas"]
+    active_sessions={}
+    if ppp_clients and radius_engine is not None:
+        ips=sorted({x.tunnel_ip for x in ppp_clients})
+        bind_values={f"ip{i}":ip for i,ip in enumerate(ips)}
+        placeholders=",".join(":"+name for name in bind_values)
+        sql=text("SELECT username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctinputoctets,acctoutputoctets,acctsessiontime FROM radacct WHERE acctstoptime IS NULL AND (framedipaddress IN ("+placeholders+") OR nasipaddress IN ("+placeholders+"))")
+        try:
+            with radius_engine.connect() as conn:
+                rows=conn.execute(sql,bind_values).mappings().all()
+            for row in rows:
+                for item in ppp_clients:
+                    matched=(item.protocol in {"l2tp","sstp"} and str(row.get("framedipaddress") or "")==item.tunnel_ip) or (item.client_type=="managed_nas" and str(row.get("nasipaddress") or "")==item.tunnel_ip)
+                    if matched:
+                        active_sessions.setdefault(item.id,[]).append(row)
+        except Exception:
+            active_sessions={}
+    now=int(datetime.now(timezone.utc).timestamp())
+    result=[]
+    for item in clients:
+        data={"id":item.id,"protocol":item.protocol,"tunnel_state":"unknown",
+              "last_handshake":None,"rx_bytes":0,"tx_bytes":0,
+              "active_sessions":0,"last_activity":None,"ping_state":"not_tested"}
+        if item.protocol=="wireguard":
+            peer=wg_peers.get(item.client_public_key)
+            if peer:
+                handshake=int(peer.get("latest_handshake") or 0)
+                data.update({"last_handshake":datetime.fromtimestamp(handshake,timezone.utc).isoformat() if handshake else None,
+                             "rx_bytes":int(peer.get("rx_bytes") or 0),"tx_bytes":int(peer.get("tx_bytes") or 0),
+                             "tunnel_state":"online" if handshake and now-handshake<=180 else "stale"})
+            elif wg_available:
+                data["tunnel_state"]="offline"
+        else:
+            sessions=active_sessions.get(item.id,[])
+            data["active_sessions"]=len(sessions)
+            data["tunnel_state"]="online" if sessions else ("offline" if radius_engine is not None else "unknown")
+            if sessions:
+                data["rx_bytes"]=sum(int(row.get("acctinputoctets") or 0) for row in sessions)
+                data["tx_bytes"]=sum(int(row.get("acctoutputoctets") or 0) for row in sessions)
+                activity=[row.get("acctupdatetime") or row.get("acctstarttime") for row in sessions]
+                activity=[x for x in activity if x is not None]
+                data["last_activity"]=max(activity).isoformat() if activity else None
+        result.append(data)
+    return {"items":result,"wireguard_available":wg_available,
+            "radius_available":radius_engine is not None,
+            "checked_at":datetime.now(timezone.utc).isoformat()}
+
 @app.post("/api/vpn/clients",status_code=201)
 def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_session)):
     claims=_vpn_operator(request)

@@ -88,6 +88,33 @@ for installer in install-wireguard-manager.sh install-remote-port-forward-manage
   bash "$path"
 done
 
+# Keep the requested /admin/vpn deep link working on the stock Nginx site.
+NGINX_SITE="/etc/nginx/sites-available/radius-manager-pro"
+if [[ -f "$NGINX_SITE" ]] && ! grep -Fq 'location = /admin/vpn' "$NGINX_SITE"; then
+  python3 - "$NGINX_SITE" <<'PY'
+import os, sys, tempfile
+from pathlib import Path
+path = Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+marker = "    location / { try_files $uri $uri/ =404; }"
+if marker in source:
+    updated = source.replace(marker, "    location = /admin/vpn { try_files /index.html =404; }\n" + marker, 1)
+    stat = path.stat()
+    fd, temporary = tempfile.mkstemp(prefix=".radius-manager-pro.", dir=str(path.parent), text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(updated)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chown(temporary, stat.st_uid, stat.st_gid)
+        os.chmod(temporary, stat.st_mode & 0o777)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+PY
+fi
+
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"
 PYTHONPATH="$APP_DIR/backend" "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 nginx -t

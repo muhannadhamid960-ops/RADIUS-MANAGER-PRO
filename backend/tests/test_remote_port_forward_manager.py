@@ -10,8 +10,9 @@ SPEC.loader.exec_module(manager)
 def valid_request():
     return {
         "router_id": 7,
-        "vpn_ip": "10.99.4.8",
-        "server_ip": "10.99.0.1",
+        "vpn_ip": "10.254.254.8",
+        "server_ip": "10.254.254.1",
+        "server_network": "10.254.254.0/24",
         "api_port": 24567,
         "winbox_port": 34567,
         "source_cidr": "8.8.8.8/32",
@@ -23,9 +24,9 @@ def test_remote_forward_rules_are_exact_and_scoped():
     planned = manager.rules(valid_request())
     assert len(planned) == 8
     joined = repr(planned)
-    assert "10.99.4.8:8728" in joined
-    assert "10.99.4.8:8291" in joined
-    assert "10.99.0.1" in joined
+    assert "10.254.254.8:8728" in joined
+    assert "10.254.254.8:8291" in joined
+    assert "10.254.254.1" in joined
     assert "24567" in joined
     assert "34567" in joined
 

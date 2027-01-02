@@ -197,6 +197,7 @@ server {
         proxy_connect_timeout 5s;
         proxy_read_timeout 30s;
     }
+    location = /admin/vpn { try_files /index.html =404; }
     location / { try_files $uri $uri/ =404; }
 }
 EOF

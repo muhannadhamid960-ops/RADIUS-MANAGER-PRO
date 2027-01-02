@@ -18,7 +18,7 @@ import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import create_engine, String, Integer, DateTime, Boolean, Numeric, Date, ForeignKey, UniqueConstraint, text, func
+from sqlalchemy import create_engine, String, Integer, BigInteger, DateTime, Boolean, Numeric, Date, ForeignKey, UniqueConstraint, text, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from .security import verify_password, issue_token, decode_token, hash_password
@@ -178,6 +178,9 @@ class VPNClient(Base):
     client_public_key:Mapped[str]=mapped_column(String(128),default="")
     encrypted_credentials:Mapped[str]=mapped_column(String(4096))
     status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
+    rx_bytes:Mapped[int]=mapped_column(BigInteger,default=0)
+    tx_bytes:Mapped[int]=mapped_column(BigInteger,default=0)
+    last_handshake_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class VPNServerSetting(Base):
@@ -1041,9 +1044,17 @@ def list_vpn_clients(request:Request,protocol:str|None=None,db:Session=Depends(d
     result=[]
     for item in rows:
         router=db.get(MikrotikRouter,item.router_id)
+        settings=db.query(VPNServerSetting).filter_by(protocol=item.protocol).first()
+        remote_address=None
+        if router and router.remote_forward_active and router.remote_winbox_enabled and router.remote_winbox_port and settings and settings.endpoint:
+            remote_address=settings.endpoint+":"+str(router.remote_winbox_port)
         result.append({"id":item.id,"router_id":item.router_id,"router_name":router.name if router else "",
                        "name":item.name,"protocol":item.protocol,"client_type":item.client_type,
                        "tunnel_ip":item.tunnel_ip,"endpoint":item.endpoint,"endpoint_port":item.endpoint_port,
+                       "remote_winbox_port":router.remote_winbox_port if router else None,
+                       "remote_winbox_enabled":bool(router and router.remote_winbox_enabled),
+                       "remote_winbox_active":bool(router and router.remote_forward_active and router.remote_winbox_enabled),
+                       "remote_winbox_address":remote_address,
                        "status":item.status,"created_at":item.created_at.isoformat()})
     return result
 
@@ -1103,7 +1114,8 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
     result=[]
     for item in clients:
         data={"id":item.id,"protocol":item.protocol,"tunnel_state":"unknown",
-              "last_handshake":None,"rx_bytes":0,"tx_bytes":0,
+              "last_handshake":item.last_handshake_at.isoformat() if item.last_handshake_at else None,
+              "rx_bytes":int(item.rx_bytes or 0),"tx_bytes":int(item.tx_bytes or 0),
               "active_sessions":0,"last_activity":None,"ping_state":"not_tested"}
         if item.protocol=="wireguard":
             peer=wg_peers.get(item.client_public_key)
@@ -1154,6 +1166,8 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
     router=db.get(MikrotikRouter,payload.router_id)
     if router is None or not router.active:
         raise HTTPException(404,"جهاز MikroTik غير موجود أو موقوف")
+    if router.vpn_protocol or db.query(VPNClient.id).filter_by(router_id=router.id).first():
+        raise HTTPException(409,"هذا الراوتر لديه ربط VPN مسبق؛ احذف الربط الحالي أولاً")
     settings=db.query(VPNServerSetting).filter_by(protocol=payload.protocol).first()
     if settings is None:
         raise HTTPException(409,"احفظ إعدادات خادم هذا البروتوكول أولاً قبل إضافة العميل")
@@ -1206,10 +1220,25 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
         credentials["client_private_key"]=base64.b64encode(private_raw).decode()
         client_public=base64.b64encode(public_raw).decode()
     encrypted=Fernet(key.encode()).encrypt(json.dumps(credentials).encode()).decode()
+    service=VpnProvisioningService(db,MikrotikRouter,key,VPNClient)
+    api_port,winbox_port=service.allocate_ports()
     item=VPNClient(router_id=router.id,name=payload.name.strip(),protocol=payload.protocol,
         client_type=payload.client_type,tunnel_ip=str(address),endpoint=endpoint,
         endpoint_port=payload.endpoint_port,server_public_key=settings.public_key if payload.protocol=="wireguard" else "",
         client_public_key=client_public,encrypted_credentials=encrypted,status="pending")
+    router.vpn_protocol=payload.protocol
+    router.vpn_ip=str(address)
+    router.wg_public_key=client_public if payload.protocol=="wireguard" else ""
+    router.encrypted_wg_private_key=service.encrypt(credentials["client_private_key"]) if payload.protocol=="wireguard" else ""
+    router.vpn_username=payload.username.strip() if payload.protocol in {"l2tp","sstp"} else ""
+    router.encrypted_vpn_password=service.encrypt(payload.password) if payload.protocol in {"l2tp","sstp"} else ""
+    router.remote_api_port=api_port
+    router.remote_winbox_port=winbox_port
+    router.connection_status="pending"
+    router.last_seen_at=None
+    router.remote_forward_active=False
+    router.remote_access_cidr=""
+    router.remote_winbox_enabled=True
     db.add(item)
     db.flush()
     radius_inserted=False
@@ -1331,6 +1360,12 @@ def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(
     else:
         script=f"/interface sstp-client remove [find name={q(iface)}]\n/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
         warning="تأكد من صلاحية شهادة TLS واسم النطاق الموثوق وتشغيل ACCEL-PPP SSTP."
+    script += ("\n/ip service set api address="+q(server_ip+"/32")+" disabled=no"
+               +"\n/ip service set winbox address="+q(server_ip+"/32")+" port=8291 disabled=no"
+               +"\n/ip firewall filter remove [find comment=RMP-VPN-MGMT]"
+               +"\n/ip firewall filter remove [find comment=RMP-DENY-WAN-MGMT]"
+               +"\n/ip firewall filter add chain=input protocol=tcp dst-port=8728,8291 action=drop comment=RMP-DENY-WAN-MGMT place-before=0"
+               +"\n/ip firewall filter add chain=input src-address="+q(server_ip+"/32")+" protocol=tcp dst-port=8728,8291 action=accept comment=RMP-VPN-MGMT place-before=0")
     if item.client_type=="managed_nas":
         radius_secret=credentials.get("radius_secret","")
         if not radius_secret:
@@ -1375,8 +1410,10 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         if server_settings is None:
             raise HTTPException(503,"تعذر تحديد بوابة VPN لإزالة قواعد الوصول البعيد؛ لم يتم حذف العميل")
         try:
-            forward_gateway=str(ipaddress.ip_interface(server_settings.server_interface).ip)
-            _remote_port_forward_control("deactivate",router_record,forward_gateway,router_record.remote_access_cidr,router_record.remote_winbox_enabled)
+            forward_interface=ipaddress.ip_interface(server_settings.server_interface)
+            forward_gateway=str(forward_interface.ip)
+            forward_network=str(forward_interface.network)
+            _remote_port_forward_control("deactivate",router_record,forward_gateway,forward_network,router_record.remote_access_cidr,router_record.remote_winbox_enabled)
         except Exception as exc:
             raise HTTPException(503,"تعذر إزالة قواعد تحويل المنافذ؛ لم يتم حذف عميل VPN لتجنب ترك قواعد يتيمة") from exc
         router_record.remote_forward_active=False
@@ -1428,6 +1465,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         router.remote_winbox_port=None
         router.remote_forward_active=False
         router.remote_access_cidr=""
+        router.remote_winbox_enabled=True
         router.connection_status="pending"
         router.last_seen_at=None
         db.commit()
@@ -1846,7 +1884,7 @@ def get_vpn_server_settings(protocol:str,request:Request,db:Session=Depends(db_s
         raise HTTPException(422,"بروتوكول VPN غير صالح")
     item=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
     if item is None:
-        defaults={"wireguard":(51820,"10.200.0.1/24","10.200.0.0/24",1420),
+        defaults={"wireguard":(51820,"10.254.254.1/24","10.254.254.0/24",1420),
                   "l2tp":(1701,"10.201.0.1/24","10.201.0.0/24",1400),
                   "sstp":(443,"10.202.0.1/24","10.202.0.0/24",1400)}
         port,interface,pool,mtu=defaults[protocol]
@@ -2694,9 +2732,9 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
 
 
-def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,source_cidr:str|None=None,winbox_enabled:bool|None=None):
+def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,server_network:str,source_cidr:str|None=None,winbox_enabled:bool|None=None):
     payload={"action":action,"router_id":router.id,"vpn_ip":router.vpn_ip,
-        "server_ip":server_ip,"api_port":router.remote_api_port,
+        "server_ip":server_ip,"server_network":server_network,"api_port":router.remote_api_port,
         "winbox_port":router.remote_winbox_port,
         "winbox_enabled":router.remote_winbox_enabled if winbox_enabled is None else winbox_enabled,
         "source_cidr":source_cidr if source_cidr is not None else router.remote_access_cidr}
@@ -2734,11 +2772,16 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     if settings is None:
         raise HTTPException(409,"إعدادات خادم VPN غير موجودة")
     try:
-        server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
+        server_interface=ipaddress.ip_interface(settings.server_interface)
+        server_ip=str(server_interface.ip)
+        server_network=str(server_interface.network)
+        peer_ip=ipaddress.ip_address(router.vpn_ip)
+        if (server_interface.version!=4 or not server_interface.network.is_private
+                or peer_ip.version!=4 or peer_ip not in server_interface.network
+                or peer_ip==server_interface.ip):
+            raise ValueError()
     except ValueError:
-        raise HTTPException(409,"عنوان بوابة VPN المحفوظ غير صالح")
-    if server_ip!="10.99.0.1":
-        raise HTTPException(409,"تحويل المنافذ يتطلب بوابة VPN ثابتة 10.99.0.1")
+        raise HTTPException(409,"عنوان بوابة VPN وعنوان الراوتر يجب أن يكونا ضمن شبكة IPv4 خاصة واحدة")
     was_active=router.remote_forward_active
     source_for_audit=router.remote_access_cidr
     if payload.action=="activate":
@@ -2761,7 +2804,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
                 raise HTTPException(409,"مدير تحويل المنافذ الحالي يدعم عنوان الخادم العام IPv4 فقط")
         except ValueError:
             pass
-        result=_remote_port_forward_control("activate",router,server_ip,str(allowed_source),payload.winbox_enabled)
+        result=_remote_port_forward_control("activate",router,server_ip,server_network,str(allowed_source),payload.winbox_enabled)
         router.remote_forward_active=True
         router.remote_winbox_enabled=payload.winbox_enabled
         router.remote_access_cidr=str(allowed_source)
@@ -2769,7 +2812,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     else:
         if not router.remote_forward_active:
             return {"success":True,"active":False,"message":"تحويل المنافذ غير مفعّل لهذا الراوتر"}
-        result=_remote_port_forward_control("deactivate",router,server_ip,winbox_enabled=router.remote_winbox_enabled)
+        result=_remote_port_forward_control("deactivate",router,server_ip,server_network,winbox_enabled=router.remote_winbox_enabled)
         router.remote_forward_active=False
         router.remote_access_cidr=""
         action_name="router.remote_port_forward_deactivated"
@@ -2780,7 +2823,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     except Exception as exc:
         db.rollback()
         try:
-            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,source_for_audit,router.remote_winbox_enabled)
+            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,server_network,source_for_audit,router.remote_winbox_enabled)
         except Exception:
             raise HTTPException(503,"فشل حفظ حالة تحويل المنافذ وتعذر إعادة مزامنة قواعد الخادم؛ يلزم فحص قواعد NAT") from exc
         raise HTTPException(503,"تعذر حفظ حالة تحويل المنافذ؛ تمت إعادة قواعد الخادم إلى حالتها السابقة") from exc
@@ -2794,28 +2837,68 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
 
 
 async def _remote_vpn_health_loop():
-    """Check the RouterOS API TCP listener over each assigned VPN address once per minute."""
+    """Synchronize VPN handshakes, RouterOS API reachability and accounting counters every minute."""
     while True:
         db=SessionLocal()
         try:
+            now=datetime.now(timezone.utc)
+            wg_peers={}
+            try:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+                    control.settimeout(8)
+                    control.connect("/run/rmp-vpn-wireguard.sock")
+                    control.sendall((json.dumps({"action":"peers"})+"\n").encode("utf-8"))
+                    raw=control.recv(65536)
+                response=json.loads(raw.split(b"\n",1)[0].decode("utf-8"))
+                if response.get("success"):
+                    peers=json.loads(response.get("output","[]"))
+                    wg_peers={p.get("public_key"):p for p in peers if isinstance(p,dict)}
+            except (OSError,ValueError,TypeError,json.JSONDecodeError):
+                wg_peers={}
             routers=db.query(MikrotikRouter).filter(
                 MikrotikRouter.vpn_ip.isnot(None),
                 MikrotikRouter.vpn_ip!="",
                 MikrotikRouter.remote_api_port.isnot(None)
             ).all()
             for router in routers:
-                online=False
+                client=db.query(VPNClient).filter_by(router_id=router.id).first()
+                api_online=False
                 try:
-                    reader,writer=await asyncio.wait_for(
-                        asyncio.open_connection(router.vpn_ip,8728),timeout=4.0)
-                    online=True
+                    _,writer=await asyncio.wait_for(asyncio.open_connection(router.vpn_ip,8728),timeout=4.0)
+                    api_online=True
                     writer.close()
                     await writer.wait_closed()
                 except (OSError,asyncio.TimeoutError):
-                    online=False
-                router.connection_status="online" if online else "offline"
-                if online:
-                    router.last_seen_at=datetime.now(timezone.utc).replace(tzinfo=None)
+                    pass
+                tunnel_online=False
+                if client and client.protocol=="wireguard":
+                    peer=wg_peers.get(client.client_public_key)
+                    if peer:
+                        handshake=int(peer.get("latest_handshake") or 0)
+                        tunnel_online=bool(handshake and now.timestamp()-handshake<=180)
+                        client.rx_bytes=int(peer.get("rx_bytes") or 0)
+                        client.tx_bytes=int(peer.get("tx_bytes") or 0)
+                        client.last_handshake_at=datetime.fromtimestamp(handshake,timezone.utc).replace(tzinfo=None) if handshake else None
+                elif client and radius_engine is not None:
+                    try:
+                        with radius_engine.connect() as conn:
+                            usage=conn.execute(text("""SELECT COUNT(*) AS sessions,
+                                COALESCE(SUM((COALESCE(acctinputgigawords,0)<<32)+COALESCE(acctinputoctets,0)),0) AS rx,
+                                COALESCE(SUM((COALESCE(acctoutputgigawords,0)<<32)+COALESCE(acctoutputoctets,0)),0) AS tx
+                                FROM radacct WHERE acctstoptime IS NULL
+                                AND (nasipaddress=:ip OR framedipaddress=:ip)"""),{"ip":router.vpn_ip}).mappings().first()
+                        if usage:
+                            tunnel_online=int(usage["sessions"] or 0)>0
+                            client.rx_bytes=int(usage["rx"] or 0)
+                            client.tx_bytes=int(usage["tx"] or 0)
+                    except Exception:
+                        pass
+                online=api_online or tunnel_online
+                router.connection_status="online" if api_online else "offline"
+                if api_online:
+                    router.last_seen_at=now.replace(tzinfo=None)
+                if client:
+                    client.status="online" if online else "offline"
             db.commit()
         except Exception:
             db.rollback()

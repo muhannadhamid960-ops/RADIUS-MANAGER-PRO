@@ -997,7 +997,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
 
     settings=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
         "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
-        "server_interface":"10.99.0.1/16","client_pool":"10.99.0.0/16",
+        "server_interface":"10.254.254.1/24","client_pool":"10.254.254.0/24",
         "dns_servers":"1.1.1.1","mtu":1420,"domain":"vpn.example.test",
         "certificate_path":"/etc/ssl/certs/rmp-test.pem",
         "certificate_key_path":"/etc/ssl/private/rmp-test.key"
@@ -1008,7 +1008,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
         headers=headers,json={"protocol":"sstp","client_type":"monitor_only"})
     assert provision.status_code==201,provision.text
     body=provision.json()
-    assert body["vpn_ip"].startswith("10.99.")
+    assert body["vpn_ip"].startswith("10.254.254.")
     assert body["server_peer_status"]=="applied"
     assert "sstp-client" in body["routeros_script"]
     assert "verify-server-certificate=yes" in body["routeros_script"]
@@ -1035,7 +1035,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
         db.close()
     forward_actions=[]
     monkeypatch.setattr(api,"_remote_port_forward_control",
-        lambda action,managed_router,server_ip,source_cidr=None,winbox_enabled=None: forward_actions.append((action,managed_router.id,server_ip,source_cidr,winbox_enabled)) or {"success":True})
+        lambda action,managed_router,server_ip,server_network,source_cidr=None,winbox_enabled=None: forward_actions.append((action,managed_router.id,server_ip,server_network,source_cidr,winbox_enabled)) or {"success":True})
     forwarding=client.post(f"/api/routers/{router.json()['id']}/remote-vpn/port-forward",
         headers=headers,json={"action":"activate","source_cidr":"8.8.8.8/32"})
     assert forwarding.status_code==200,forwarding.text
@@ -1045,7 +1045,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     deleted=client.delete(f"/api/vpn/clients/{body['vpn_client_id']}",headers=headers)
     assert deleted.status_code==200,deleted.text
     assert deleted.json()["server_config_ready"] is True
-    assert forward_actions==[("activate",router.json()["id"],"10.99.0.1","8.8.8.8/32",True),("deactivate",router.json()["id"],"10.99.0.1","8.8.8.8/32",True)]
+    assert forward_actions==[("activate",router.json()["id"],"10.254.254.1","10.254.254.0/24","8.8.8.8/32",True),("deactivate",router.json()["id"],"10.254.254.1","10.254.254.0/24","8.8.8.8/32",True)]
     with radius_test_engine.connect() as conn:
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck")).scalar_one()==0
         assert conn.execute(api.text("SELECT COUNT(*) FROM radreply")).scalar_one()==0

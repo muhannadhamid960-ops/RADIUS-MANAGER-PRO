@@ -76,7 +76,16 @@ def load_state():
         value = json.loads(STATE.read_text(encoding="utf-8"))
         if not isinstance(value, list):
             raise ValueError("Invalid persisted forwarding state")
-        return value
+        normalized = []
+        for item in value:
+            if isinstance(item, dict) and "server_network" not in item:
+                # Compatibility with the earlier RMP release that used this fixed pool.
+                if item.get("server_ip") == "10.99.0.1":
+                    item = {**item, "server_network": "10.99.0.0/16"}
+                else:
+                    raise ValueError("Persisted forwarding entry has no VPN network")
+            normalized.append(item)
+        return normalized
     except FileNotFoundError:
         return []
 

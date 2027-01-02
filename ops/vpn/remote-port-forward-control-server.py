@@ -32,7 +32,8 @@ def handle(conn):
     except (UnicodeDecodeError, json.JSONDecodeError):
         respond(conn, {"success": False, "error": "Invalid request"})
         return
-    if not isinstance(request, dict) or set(request) != {"action", "router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}:
+    expected = {"action", "router_id", "vpn_ip", "server_ip", "server_network", "api_port", "winbox_port", "source_cidr"}
+    if not isinstance(request, dict) or set(request) not in (expected, expected | {"winbox_enabled"}):
         respond(conn, {"success": False, "error": "Unsupported request fields"})
         return
     action = request.get("action")

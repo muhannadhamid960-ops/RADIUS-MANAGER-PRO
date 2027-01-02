@@ -9,8 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VPN_NET = ipaddress.ip_network("10.99.0.0/16")
-GATEWAY = ipaddress.ip_address("10.99.0.1")
+LEGACY_VPN_NET = ipaddress.ip_network("10.99.0.0/16")
 STATE = Path("/var/lib/rmp-remote-port-forward/active.json")
 
 
@@ -36,7 +35,10 @@ def validate(data):
         raise ValueError("VPN, gateway, and source addresses must be strings")
     peer = ipaddress.ip_address(data["vpn_ip"])
     gateway = ipaddress.ip_address(data["server_ip"])
-    if peer.version != 4 or peer not in VPN_NET or peer == GATEWAY or gateway != GATEWAY:
+    if peer.version != 4 or gateway.version != 4 or not gateway.is_private:
+        raise ValueError("VPN peer or gateway address is outside the managed VPN network")
+    network = LEGACY_VPN_NET if gateway in LEGACY_VPN_NET else ipaddress.ip_network(f"{gateway}/24", strict=False)
+    if peer not in network or peer == gateway:
         raise ValueError("VPN peer or gateway address is outside the managed VPN network")
     api_port = data["api_port"]
     winbox_port = data["winbox_port"]

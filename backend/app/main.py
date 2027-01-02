@@ -1554,7 +1554,16 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
                 raw=control.recv(8192)
             active=json.loads(raw.split(b"\n",1)[0].decode()).get("output","")
             if active=="active":
-                raise HTTPException(409,"أوقف خادم L2TP أولاً قبل إيقاف IPsec")
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as protocol_check:
+                    protocol_check.settimeout(10);protocol_check.connect("/run/rmp-vpn-accel-ppp.sock")
+                    protocol_check.sendall((json.dumps({"action":"protocols"})+"\n").encode())
+                    protocol_raw=protocol_check.recv(8192)
+                protocol_response=json.loads(protocol_raw.split(b"\n",1)[0].decode())
+                if not protocol_response.get("success"):
+                    raise HTTPException(409,"تعذر تحديد البروتوكولات النشطة؛ لن يتم إيقاف IPsec أثناء تشغيل خادم VPN")
+                active_protocols=json.loads(protocol_response.get("output","[]"))
+                if "l2tp" in active_protocols:
+                    raise HTTPException(409,"أوقف خادم L2TP أولاً قبل إيقاف IPsec")
         except HTTPException: raise
         except (OSError,ValueError,json.JSONDecodeError): pass
     db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.ipsec."+action,

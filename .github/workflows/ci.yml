@@ -29,6 +29,19 @@ jobs:
           bash -n ops/update.sh
           bash -n ops/install-updater.sh
           bash -n ops/tests/test-update-env.sh
+          bash -n ops/vpn/install-wireguard-manager.sh
+          bash -n ops/vpn/install-remote-port-forward-manager.sh
+          bash -n ops/vpn/install-accel-ppp-manager.sh
+          bash -n ops/vpn/install-accel-ppp.sh
+          ! grep -Eq 'git .*reset --hard|checkout -B' ops/update.sh
+          grep -Fq 'git -C "$APP_DIR" merge --ff-only origin/main' ops/update.sh
+          grep -Fq 'remote-port-forward-manager.sh' ops/update.sh
+      - name: Validate restricted VPN controllers
+        run: |
+          python -m py_compile ops/vpn/*.py
+          python ops/vpn/test_wireguard_manager.py
+          python ops/vpn/test_accel_ppp_manager.py
+          python -m pytest -q backend/tests/test_remote_port_forward_manager.py
       - name: Test updater production environment guard
         run: sudo bash ops/tests/test-update-env.sh
       - name: Run installation preflight
@@ -58,10 +71,12 @@ jobs:
           sudo grep -Eq '^[[:space:]]*read_clients = yes' /etc/freeradius/3.0/mods-available/sql
           sudo grep -Eq '^[[:space:]]*driver = "rlm_sql_mysql"' /etc/freeradius/3.0/mods-available/sql
           sudo mysql radius -e "INSERT INTO radcheck (username,attribute,op,value) VALUES ('ci-radius-user','Cleartext-Password',':=','ci-radius-pass')"
-          radtest ci-radius-user ci-radius-pass 127.0.0.1 0 testing123
+          RMP_ACCEL_RADIUS_SECRET="$(sed -n 's/^RMP_ACCEL_RADIUS_SECRET=//p' /tmp/radius-manager-pro.env)"
+          test -n "$RMP_ACCEL_RADIUS_SECRET"
+          radtest ci-radius-user ci-radius-pass 127.0.0.1 0 "$RMP_ACCEL_RADIUS_SECRET"
           sudo grep -Eq '^[[:space:]]*sql[[:space:]]*$' /etc/freeradius/3.0/sites-enabled/default
           sudo grep -Eq '^[[:space:]]*sql[[:space:]]*$' /etc/freeradius/3.0/sites-enabled/inner-tunnel
-          printf 'User-Name = "ci-radius-user"\nAcct-Status-Type = Start\nAcct-Session-Id = "ci-session-1"\nNAS-IP-Address = 127.0.0.1\nNAS-Port = 1\n' | radclient -r 1 -t 3 127.0.0.1:1813 acct testing123
+          printf 'User-Name = "ci-radius-user"\nAcct-Status-Type = Start\nAcct-Session-Id = "ci-session-1"\nNAS-IP-Address = 127.0.0.1\nNAS-Port = 1\n' | radclient -r 1 -t 3 127.0.0.1:1813 acct "$RMP_ACCEL_RADIUS_SECRET"
           test "$(sudo mysql radius -Nse "SELECT COUNT(*) FROM radacct WHERE acctsessionid='ci-session-1' AND acctstoptime IS NULL")" = "1"
           sudo grep -Eq '^[[:space:]]*login = "radius_svc"' /etc/freeradius/3.0/mods-available/sql
           sudo grep -Eq '^[[:space:]]*server = "localhost"' /etc/freeradius/3.0/mods-available/sql

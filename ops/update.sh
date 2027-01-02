@@ -71,6 +71,22 @@ fi
 # Advance only when Git can perform a clean fast-forward; never rewrite the working tree or branch history.
 git -C "$APP_DIR" merge --ff-only origin/main
 
+# Provision the dedicated local RADIUS secret only when it is not already configured.
+if ! grep -q '^RMP_ACCEL_RADIUS_SECRET=' "$ENV_FILE"; then
+  bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+
+# Install restricted VPN control planes; these installers do not enable VPN listeners,
+# change host/cloud firewalls, or enable IP forwarding.
+for installer in install-wireguard-manager.sh install-remote-port-forward-manager.sh install-accel-ppp.sh; do
+  path="$APP_DIR/ops/vpn/$installer"
+  [[ -x "$path" ]] || { echo "Required VPN installer is missing: $path" >&2; exit 1; }
+  bash "$path"
+done
 
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"
 PYTHONPATH="$APP_DIR/backend" "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head

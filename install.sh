@@ -88,6 +88,13 @@ set +a
 
 bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
 
+# Install restricted VPN managers during initial setup without starting VPN listeners.
+for installer in install-wireguard-manager.sh install-remote-port-forward-manager.sh install-accel-ppp.sh; do
+  path="$APP_DIR/ops/vpn/$installer"
+  [[ -x "$path" ]] || { echo "Required VPN installer is missing: $path" >&2; exit 1; }
+  bash "$path"
+done
+
 install -m 750 "$APP_DIR/ops/backup.sh" /usr/local/sbin/radius-manager-pro-backup
 install -m 750 "$APP_DIR/ops/reset-admin-password.sh" /usr/local/sbin/radius-manager-pro-reset-admin
 install -m 750 "$APP_DIR/ops/update.sh" /usr/local/sbin/radius-manager-pro-update

@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG = Path("/etc/accel-ppp.conf")
-UNIT = "rmp-accel-ppp.service"
+UNIT = "rmp-accel-ppp-daemon.service"
 ALLOWED = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
 
 

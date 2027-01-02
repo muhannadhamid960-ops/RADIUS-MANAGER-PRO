@@ -51,6 +51,16 @@ The IPsec secret is encrypted in the application database and written to `/etc/i
 
 Certificate issuance and renewal are not automated yet. Use a trusted certificate authority and keep private-key permissions restricted.
 
+## Remote MikroTik onboarding (initial implementation)
+
+- The router record stores the selected `wireguard` or `sstp` protocol, reserved VPN address, encrypted client credentials, public WireGuard key, reserved API/Winbox ports, connection state and last-seen timestamp.
+- `POST /api/routers/{id}/remote-vpn/provision` creates a matching `vpn_clients` record, registers a Managed NAS entry when selected, and returns a RouterOS command. The generated command restricts the RouterOS API and Winbox services to the configured VPN gateway and adds RADIUS configuration for Managed NAS.
+- `GET /api/routers/{id}/remote-vpn` returns the non-secret provisioning state.
+- A background application task checks TCP/8728 at each router's VPN address every 60 seconds. This verifies API-port reachability only; it is not a successful authenticated RouterOS API probe.
+- The API and Winbox external port numbers are reserved uniquely in the database. **DNAT/MASQUERADE activation and removal are not yet wired to a privileged host controller**, so the displayed external Winbox address is informational and must not be treated as reachable yet.
+- The provisioning response deliberately marks the server peer as pending. Apply the generated WireGuard peer or SSTP server-side account before executing the MikroTik command. Do not represent a pending peer as a live tunnel.
+- The generated command is returned only to an authorized network operator; it contains the router's private WireGuard key or SSTP password and RADIUS shared secret. Treat it as a secret and do not paste it into public logs.
+
 ## Current limits — do not treat these as completed
 
 - The service controllers perform structural validation and safe file writes; they do not replace a real end-to-end MikroTik handshake test.

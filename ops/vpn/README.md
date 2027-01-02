@@ -58,8 +58,10 @@ Certificate issuance and renewal are not automated yet. Use a trusted certificat
 - `GET /api/routers/{id}/remote-vpn` returns the non-secret provisioning state.
 - A background application task checks TCP/8728 at each router's VPN address every 60 seconds. This verifies API-port reachability only; it is not a successful authenticated RouterOS API probe.
 - The API and Winbox external port numbers are reserved uniquely in the database. **DNAT/MASQUERADE activation and removal are not yet wired to a privileged host controller**, so the displayed external Winbox address is informational and must not be treated as reachable yet.
-- The provisioning response deliberately marks the server peer as pending. Apply the generated WireGuard peer or SSTP server-side account before executing the MikroTik command. Do not represent a pending peer as a live tunnel.
-- The generated command is returned only to an authorized network operator; it contains the router's private WireGuard key or SSTP password and RADIUS shared secret. Treat it as a secret and do not paste it into public logs.
+- Provisioning now attempts to apply the WireGuard server configuration (including the newly registered peer) or the aggregate ACCEL-PPP SSTP configuration immediately after saving the client. The API reports `server_peer_status=applied` only when the local manager confirms the apply request; otherwise it remains `pending` and returns a warning. The MikroTik command should be executed only after the server-side apply succeeds.
+- SSTP onboarding creates a unique FreeRADIUS `radcheck` password and `radreply` fixed tunnel address, including for Monitor Only (which still needs PPP authentication). Managed NAS additionally creates a `nas` row and receives the RADIUS shared secret in the generated RouterOS command.
+- Deleting the VPN client removes its associated RADIUS rows, clears the router's VPN allocation and attempts to reapply the server config without that client. The API reports whether server config cleanup succeeded.
+- The generated command is returned only to an authorized network operator; it contains the router's private WireGuard key or SSTP password and, for Managed NAS, its RADIUS shared secret. Treat it as a secret and do not paste it into public logs.
 
 ## Current limits — do not treat these as completed
 

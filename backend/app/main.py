@@ -1195,7 +1195,21 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         db.commit()
     except Exception:
         db.rollback()
-        raise HTTPException(503,"تعذر حذف عميل VPN من قاعدة النظام؛ تحقق من سجلات RADIUS")
+        if radius_required:
+            try:
+                with radius_engine.begin() as conn:
+                    if item.protocol in {"l2tp","sstp"}:
+                        conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:username,'Cleartext-Password',':=',:password)"),
+                                     {"username":credentials.get("username",""),"password":credentials.get("password","")})
+                        conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:username,'Framed-IP-Address',':=',:ip)"),
+                                     {"username":credentials.get("username",""),"ip":item.tunnel_ip})
+                    if item.client_type=="managed_nas":
+                        conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),
+                                     {"ip":item.tunnel_ip,"short":"rmp-vpn-"+str(item.id),
+                                      "secret":credentials.get("radius_secret",""),"description":"RMP VPN Client "+str(item.id)})
+            except Exception:
+                pass
+        raise HTTPException(503,"تعذر حذف عميل VPN من قاعدة النظام؛ تمت محاولة استعادة سجلات RADIUS")
     radius_ready=_vpn_radius_restart() if radius_required else True
     return {"deleted":True,"client_id":client_id,"radius_ready":radius_ready,
             "message":"تم حذف العميل وسجلات RADIUS المرتبطة به." if radius_ready else "تم حذف سجلات العميل من قاعدة RADIUS والنظام، لكن تعذر إعادة تشغيل FreeRADIUS لتحميل التغيير."}

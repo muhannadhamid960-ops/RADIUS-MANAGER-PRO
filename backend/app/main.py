@@ -2455,8 +2455,9 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
     key=os.getenv("RADIUS_FERNET_KEY","")
     if not key:
         raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
-    if payload.client_type=="managed_nas" and radius_engine is None:
-        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
+    radius_required=payload.protocol=="sstp" or payload.client_type=="managed_nas"
+    if radius_required and radius_engine is None:
+        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ؛ لا يمكن إنشاء بيانات مصادقة SSTP أو NAS")
     try:
         service=VpnProvisioningService(db,MikrotikRouter,key)
         vpn_ip=service.allocate_ip()
@@ -2466,6 +2467,10 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         api_port,winbox_port=service.allocate_ports()
         server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
         endpoint=_validate_vpn_endpoint(settings.endpoint)
+        if not endpoint:
+            raise HTTPException(409,"احفظ عنوان IP العام أو اسم نطاق خادم VPN قبل تجهيز الراوتر")
+        if payload.protocol=="sstp" and (not settings.domain or not settings.certificate_path or not settings.certificate_key_path):
+            raise HTTPException(409,"أكمل إعداد نطاق وشهادة SSTP ومفتاحها الخاص أولاً")
         credentials={}
         client_public=""
         if payload.protocol=="wireguard":
@@ -2493,17 +2498,37 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         router.connection_status="pending"
         db.add(vpn_client)
         db.flush()
-        if payload.client_type=="managed_nas":
+        if radius_required:
             with radius_engine.begin() as conn:
-                exists=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip LIMIT 1"),{"ip":vpn_ip}).first()
-                if exists:
-                    raise HTTPException(409,"عنوان VPN مسجل مسبقاً في FreeRADIUS")
-                conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),
-                    {"ip":vpn_ip,"short":"rmp-router-"+str(router.id),"secret":radius_secret,"description":"RMP VPN Client "+str(vpn_client.id)})
+                if payload.protocol=="sstp":
+                    exists_user=conn.execute(text("SELECT id FROM radcheck WHERE username=:username LIMIT 1"),{"username":credentials["username"]}).first()
+                    if exists_user:
+                        raise HTTPException(409,"اسم مستخدم SSTP موجود مسبقاً في FreeRADIUS")
+                    conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:username,'Cleartext-Password',':=',:password)"),{"username":credentials["username"],"password":credentials["password"]})
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:username,'Framed-IP-Address',':=',:ip)"),{"username":credentials["username"],"ip":vpn_ip})
+                if payload.client_type=="managed_nas":
+                    exists=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip LIMIT 1"),{"ip":vpn_ip}).first()
+                    if exists:
+                        raise HTTPException(409,"عنوان VPN مسجل مسبقاً في FreeRADIUS")
+                    conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),{"ip":vpn_ip,"short":"rmp-router-"+str(router.id),"secret":radius_secret,"description":"RMP VPN Client "+str(vpn_client.id)})
         db.add(AuditEvent(actor=claims.get("sub","admin"),action="router.remote_vpn_provisioned",
             target=router.name,details=f"protocol={payload.protocol};vpn_ip={vpn_ip};api_port={api_port};winbox_port={winbox_port}"))
         db.commit()
         db.refresh(vpn_client)
+        server_peer_status="pending"
+        server_apply_message="لم يتم تطبيق إعداد الخادم تلقائياً؛ استخدم زر تطبيق إعدادات البروتوكول."
+        try:
+            if payload.protocol=="wireguard":
+                wireguard_server_action({"action":"apply"},request,db)
+                server_peer_status="applied"
+                server_apply_message="تم تطبيق Peer على خادم WireGuard وإعادة تحميل الخدمة."
+            else:
+                accel_ppp_server_action({"action":"apply","protocol":"sstp"},request,db)
+                server_peer_status="applied"
+                server_apply_message="تم تطبيق إعداد SSTP على خادم ACCEL-PPP."
+        except Exception as apply_error:
+            server_peer_status="pending"
+            server_apply_message="حُفظت بيانات العميل، لكن تطبيق إعداد الخادم تعذر: "+(str(apply_error.detail) if isinstance(apply_error,HTTPException) else "تحقق من حالة مدير VPN وإعداداته.")
         iface="rmp-"+payload.protocol+"-"+str(vpn_client.id)
         def q(value):
             return '"'+str(value).replace("\\","\\\\").replace('"','\\"')+'"'
@@ -2528,7 +2553,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         return {"router_id":router.id,"vpn_client_id":vpn_client.id,"protocol":payload.protocol,
             "vpn_ip":vpn_ip,"remote_api_port":api_port,"remote_winbox_port":winbox_port,
             "connection_status":"pending","routeros_script":script,"one_line_command":script.replace("\n",";"),
-            "server_peer_status":"pending","message":"تم إنشاء بيانات الربط وتوليد الأمر. يجب تطبيق Peer على الخادم قبل تشغيل الأمر على MikroTik."}
+            "server_peer_status":server_peer_status,"message":"تم إنشاء بيانات الربط وتوليد الأمر. "+server_apply_message+" نفّذ الأمر على MikroTik بعد التأكد من حالة الخادم."}
     except HTTPException:
         db.rollback()
         raise

@@ -1120,6 +1120,14 @@ def test_remote_router_l2tp_ipsec_provision_registers_radius_and_script(monkeypa
 def test_l2tp_and_sstp_defaults_share_accel_gateway_and_pool(monkeypatch):
     from app.security import _password_hash
     import app.main as api
+    # Earlier API tests intentionally persist legacy VPN settings in the shared
+    # SQLite test database; isolate this defaults-only assertion.
+    db=api.SessionLocal()
+    try:
+        db.query(api.VPNServerSetting).delete()
+        db.commit()
+    finally:
+        db.close()
     monkeypatch.setenv("ADMIN_USERNAME","admin")
     monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
     monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")

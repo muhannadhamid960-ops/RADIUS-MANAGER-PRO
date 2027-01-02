@@ -614,7 +614,7 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
         "password": "Long-VPN-Password-123!",
         "ipsec_secret": "Long-IPsec-Secret-123!"
     }
-    unsafe_payload={**payload,"ipsec_secret":"valid-secret-123!\\n/ip service enable api"}
+    unsafe_payload={**payload,"ipsec_secret":"valid-secret-123!\n/ip service enable api"}
     rejected=client.post("/api/vpn/clients",headers=headers,json=unsafe_payload)
     assert rejected.status_code==422
     created = client.post("/api/vpn/clients", headers=headers, json=payload)
@@ -771,7 +771,7 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
     invalid_l2tp_secret=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
         "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
         "server_interface":"10.201.0.1/24","client_pool":"10.201.0.0/24",
-        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"valid-secret-123!\\n/ip service enable api"
+        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"valid-secret-123!\n/ip service enable api"
     })
     assert invalid_l2tp_secret.status_code==422
     secret=api.SessionLocal().query(api.VPNServerSetting).filter_by(protocol="l2tp").one().encrypted_secret

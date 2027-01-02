@@ -975,7 +975,12 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
         conn.execute(api.text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT UNIQUE, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
     monkeypatch.setattr(api,"radius_engine",radius_test_engine)
     applied=[]
-    monkeypatch.setattr(api,"accel_ppp_server_action",lambda payload,request,db: applied.append(payload) or {"success":True})
+    def fake_accel_action(payload,request,db):
+        applied.append(payload)
+        if payload.get("action")=="status":
+            return {"service_state":"active"}
+        return {"success":True,"message":"ACCEL-PPP restarted"}
+    monkeypatch.setattr(api,"accel_ppp_server_action",fake_accel_action)
     monkeypatch.setenv("ADMIN_USERNAME","admin")
     monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
     monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
@@ -1007,7 +1012,7 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert body["server_peer_status"]=="applied"
     assert "sstp-client" in body["routeros_script"]
     assert "verify-server-certificate=yes" in body["routeros_script"]
-    assert applied==[{"action":"apply","protocol":"sstp"}]
+    assert applied==[{"action":"apply","protocol":"sstp"},{"action":"status","protocol":"sstp"},{"action":"restart","protocol":"sstp"}]
 
     with radius_test_engine.connect() as conn:
         checks=conn.execute(api.text("SELECT username,attribute,value FROM radcheck")).all()
@@ -1047,4 +1052,4 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     router_status=client.get(f"/api/routers/{router.json()['id']}/remote-vpn",headers=headers)
     assert router_status.status_code==200
     assert router_status.json()["vpn_ip"] is None
-    assert len(applied)==2
+    assert len(applied)==6

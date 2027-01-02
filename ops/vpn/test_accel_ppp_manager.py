@@ -33,12 +33,12 @@ class AccelManagerTests(unittest.TestCase):
                 module.validate_config()
 
     def test_accepts_l2tp_with_nondefault_radius_secret(self):
-        config = self.write_config("[modules]\nl2tp\nradius\nauth_mschap_v2\n[radius]\nserver=127.0.0.1,a-strong-secret,auth-port=1812,acct-port=1813,req-limit=50\n[l2tp]\nport=1701\n")
+        config = self.write_config("[modules]\nl2tp\nradius\nauth_mschap_v2\n[radius]\nserver=127.0.0.1,a-strong-secret-123,auth-port=1812,acct-port=1813,req-limit=50\n[l2tp]\nport=1701\n")
         with patch.object(module, "CONFIG", config):
             self.assertEqual(module.validate_config()["protocols"], ["l2tp"])
 
     def test_rejects_insecure_file_permissions(self):
-        config = self.write_config("[modules]\nl2tp\nradius\nauth_mschap_v2\n[radius]\nserver=127.0.0.1,a-strong-secret,auth-port=1812,acct-port=1813,req-limit=50\n[l2tp]\nport=1701\n")
+        config = self.write_config("[modules]\nl2tp\nradius\nauth_mschap_v2\n[radius]\nserver=127.0.0.1,a-strong-secret-123,auth-port=1812,acct-port=1813,req-limit=50\n[l2tp]\nport=1701\n")
         os.chmod(config, 0o644)
         with patch.object(module, "CONFIG", config):
             with self.assertRaisesRegex(ValueError, "0600"):

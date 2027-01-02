@@ -1966,15 +1966,33 @@ def create_nas(payload:NASIn):
     return {"id":nas_id,"nasname":ip,"shortname":payload.shortname,"type":"other","requires_radius_restart":True}
 
 @app.get("/api/radius/sessions")
-def list_radius_sessions():
+def list_radius_sessions(request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network","support"}:
+        raise HTTPException(403,"عرض جلسات RADIUS متاح للمدير والشبكة والدعم الفني فقط")
     if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
     with radius_engine.connect() as conn:
         rows=conn.execute(text("SELECT radacctid,username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid FROM radacct WHERE acctstoptime IS NULL ORDER BY acctstarttime DESC LIMIT 500")).mappings().all()
-    return [dict(row) for row in rows]
+    subscribers={item.username:item for item in db.query(Subscriber).filter(Subscriber.username.in_([row["username"] for row in rows])).all()} if rows else {}
+    result=[]
+    for row in rows:
+        item=dict(row)
+        subscriber=subscribers.get(row["username"])
+        item["subscriber_id"]=subscriber.id if subscriber else None
+        item["full_name"]=subscriber.full_name if subscriber else None
+        item["phone"]=subscriber.phone if subscriber else None
+        item["download_bytes"]=int(row["acctoutputoctets"] or 0)
+        item["upload_bytes"]=int(row["acctinputoctets"] or 0)
+        item["session_seconds"]=int(row["acctsessiontime"] or 0)
+        result.append(item)
+    return result
 
 
 @app.post("/api/radius/disconnect/{username}")
-async def disconnect_radius_user(username:str):
+async def disconnect_radius_user(username:str,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network"}:
+        raise HTTPException(403,"فصل جلسات RADIUS متاح للمدير وفريق الشبكة فقط")
     if radius_engine is None: raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ")
     if not re.fullmatch(r"[A-Za-z0-9_.@-]{2,64}",username): raise HTTPException(422,"اسم المستخدم غير صالح")
     if shutil.which("radclient") is None: raise HTTPException(503,"أداة radclient غير مثبتة")
@@ -2008,7 +2026,11 @@ async def disconnect_radius_user(username:str):
             results.append({"nas":row["nasipaddress"],"success":False,"detail":str(exc)[:300]})
         finally:
             if secret_path and os.path.exists(secret_path): os.unlink(secret_path)
-    return {"username":username,"sessions_found":len(rows),"disconnected":sum(1 for x in results if x["success"]),"results":results}
+    disconnected=sum(1 for item in results if item["success"])
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="radius.sessions.disconnect",target=username,
+        details=f"sessions_found={len(rows)}; disconnected={disconnected}"))
+    db.commit()
+    return {"username":username,"sessions_found":len(rows),"disconnected":disconnected,"results":results}
 
 @app.get("/api/radius/health")
 def radius_health():

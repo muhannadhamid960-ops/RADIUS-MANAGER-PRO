@@ -131,6 +131,16 @@ class MikrotikRouter(Base):
     username:Mapped[str]=mapped_column(String(64))
     encrypted_password:Mapped[str]=mapped_column(String(1024))
     active:Mapped[bool]=mapped_column(Boolean,default=True)
+    vpn_protocol:Mapped[str|None]=mapped_column(String(20),nullable=True)
+    vpn_ip:Mapped[str|None]=mapped_column(String(15),nullable=True,unique=True,index=True)
+    wg_public_key:Mapped[str]=mapped_column(String(128),default="")
+    encrypted_wg_private_key:Mapped[str]=mapped_column(String(4096),default="")
+    vpn_username:Mapped[str]=mapped_column(String(64),default="")
+    encrypted_vpn_password:Mapped[str]=mapped_column(String(4096),default="")
+    remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
+    remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
+    connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
+    last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class VPNProfile(Base):

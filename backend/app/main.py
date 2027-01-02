@@ -69,6 +69,7 @@ class StaffUser(Base):
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
+    remote_winbox_enabled:Mapped[bool]=mapped_column(Boolean,default=True)
     remote_access_cidr:Mapped[str]=mapped_column(String(64),default="")
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
@@ -358,6 +359,7 @@ class RemoteVPNProvisionIn(BaseModel):
 class RemotePortForwardIn(BaseModel):
     action:str=Field(pattern="^(activate|deactivate)$")
     source_cidr:str=Field(default="",max_length=64)
+    winbox_enabled:bool=True
 
 
 class VPNProfileIn(BaseModel):
@@ -878,7 +880,7 @@ def list_routers(request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)
     rows=db.query(MikrotikRouter).order_by(MikrotikRouter.id.desc()).limit(100).all()
     endpoints={item.protocol:item.endpoint for item in db.query(VPNServerSetting).all()}
-    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_host":endpoints.get(r.vpn_protocol,""),"remote_forward_active":r.remote_forward_active,"remote_access_cidr":r.remote_access_cidr,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
+    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"remote_host":endpoints.get(r.vpn_protocol,""),"remote_forward_active":r.remote_forward_active,"remote_winbox_enabled":r.remote_winbox_enabled,"remote_access_cidr":r.remote_access_cidr,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
 
 @app.post("/api/routers",status_code=201)
 def create_router(payload:RouterIn,request:Request,db:Session=Depends(db_session)):
@@ -2692,10 +2694,11 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
 
 
-def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,source_cidr:str|None=None):
+def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,source_cidr:str|None=None,winbox_enabled:bool|None=None):
     payload={"action":action,"router_id":router.id,"vpn_ip":router.vpn_ip,
         "server_ip":server_ip,"api_port":router.remote_api_port,
         "winbox_port":router.remote_winbox_port,
+        "winbox_enabled":router.remote_winbox_enabled if winbox_enabled is None else winbox_enabled,
         "source_cidr":source_cidr if source_cidr is not None else router.remote_access_cidr}
     try:
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
@@ -2758,8 +2761,9 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
                 raise HTTPException(409,"مدير تحويل المنافذ الحالي يدعم عنوان الخادم العام IPv4 فقط")
         except ValueError:
             pass
-        result=_remote_port_forward_control("activate",router,server_ip,str(allowed_source))
+        result=_remote_port_forward_control("activate",router,server_ip,str(allowed_source),payload.winbox_enabled)
         router.remote_forward_active=True
+        router.remote_winbox_enabled=payload.winbox_enabled
         router.remote_access_cidr=str(allowed_source)
         action_name="router.remote_port_forward_activated"
     else:
@@ -2782,7 +2786,8 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
         raise HTTPException(503,"تعذر حفظ حالة تحويل المنافذ؛ تمت إعادة قواعد الخادم إلى حالتها السابقة") from exc
     return {"success":True,"active":router.remote_forward_active,
         "remote_api_address":settings.endpoint+":"+str(router.remote_api_port),
-        "remote_winbox_address":settings.endpoint+":"+str(router.remote_winbox_port),
+        "remote_winbox_address":settings.endpoint+":"+str(router.remote_winbox_port) if router.remote_winbox_enabled else None,
+        "remote_winbox_enabled":router.remote_winbox_enabled,
         "manager":result,"message":"تم تحديث قواعد DNAT/SNAT على Ubuntu. يلزم التأكد من سماح AWS Security Group وNetwork ACL للمنافذ الخارجية؛ لم يتم تعديلهما تلقائياً."}
 
 

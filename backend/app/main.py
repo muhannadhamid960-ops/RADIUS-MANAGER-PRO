@@ -1722,9 +1722,9 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
         ipsec_secrets=': PSK "'+shared_secret+'"\n'
     request_data={"action":"ipsec-"+action}
     if action=="apply":
-        # The root manager accepts only the exact {config, secrets} payload.
-        request_data["config"]=ipsec_config
-        request_data["secrets"]=ipsec_secrets
+        # The Unix-socket controller translates these fields to the root manager's {config, secrets} input.
+        request_data["ipsec_config"]=ipsec_config
+        request_data["ipsec_secrets"]=ipsec_secrets
     try:
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
             control.settimeout(100)

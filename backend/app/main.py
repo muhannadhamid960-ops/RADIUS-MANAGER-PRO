@@ -1094,16 +1094,16 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
             control.settimeout(100)
             control.connect("/run/rmp-vpn-wireguard.sock")
-            control.sendall((json.dumps(request_data)+"\\n").encode("utf-8"))
+            control.sendall((json.dumps(request_data)+"\n").encode("utf-8"))
             chunks=[]
             while True:
                 part=control.recv(8192)
                 if not part:
                     break
                 chunks.append(part)
-                if b"\\n" in part:
+                if b"\n" in part:
                     break
-        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+        result=json.loads(b"".join(chunks).split(b"\n",1)[0].decode("utf-8"))
     except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
         raise HTTPException(503,"مدير WireGuard غير مثبت أو لم يستجب؛ شغّل مثبت مدير VPN أولاً")
     if not result.get("success"):

@@ -686,6 +686,8 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck WHERE username='branch-l2tp'")).scalar()==0
         assert conn.execute(api.text("SELECT COUNT(*) FROM radreply WHERE username='branch-l2tp'")).scalar()==0
         assert conn.execute(api.text("SELECT COUNT(*) FROM nas WHERE nasname='10.201.0.10'")).scalar()==0
+    deleted_wg=client.delete(f"/api/vpn/clients/{wg_created.json()['id']}",headers=headers)
+    assert deleted_wg.status_code==200
 
 
 
@@ -699,6 +701,10 @@ def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkey
     monkeypatch.setenv("JWT_SECRET", "ci-secret-key-with-at-least-32-characters-long")
     fernet_key=Fernet.generate_key().decode()
     monkeypatch.setenv("RADIUS_FERNET_KEY",fernet_key)
+    with api.SessionLocal() as cleanup_db:
+        cleanup_db.query(api.VPNClient).filter_by(protocol="wireguard").delete(synchronize_session=False)
+        cleanup_db.query(api.VPNServerSetting).filter_by(protocol="wireguard").delete(synchronize_session=False)
+        cleanup_db.commit()
     login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
     headers={"Authorization":"Bearer "+login.json()["access_token"]}
 
@@ -779,7 +785,8 @@ def test_wireguard_server_config_preview_redacts_private_key(monkeypatch):
     monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
     import app.main as api
     with api.SessionLocal() as cleanup_db:
-        cleanup_db.query(api.VPNServerSetting).filter_by(protocol="wireguard").delete()
+        cleanup_db.query(api.VPNClient).filter_by(protocol="wireguard").delete(synchronize_session=False)
+        cleanup_db.query(api.VPNServerSetting).filter_by(protocol="wireguard").delete(synchronize_session=False)
         cleanup_db.commit()
     login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
     headers={"Authorization":"Bearer "+login.json()["access_token"]}

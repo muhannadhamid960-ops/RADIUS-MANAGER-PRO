@@ -75,3 +75,15 @@ def test_remote_forward_state_is_persisted_and_removed_atomically(tmp_path, monk
     deactivated = manager.change("deactivate", valid_request())
     assert deactivated["active"] is False
     assert manager.load_state() == []
+
+
+def test_remote_forward_rejects_open_or_private_source_allowlists():
+    for source in ("0.0.0.0/0", "10.0.0.0/8"):
+        request = valid_request()
+        request["source_cidr"] = source
+        try:
+            manager.validate(request)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("an unrestricted or private source allowlist was accepted")

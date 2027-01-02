@@ -1350,6 +1350,18 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         raise HTTPException(404,"عميل VPN غير موجود")
     router_id=item.router_id
     client_protocol=item.protocol
+    router_record=db.get(MikrotikRouter,router_id)
+    if router_record is not None and router_record.remote_forward_active:
+        server_settings=db.query(VPNServerSetting).filter_by(protocol=router_record.vpn_protocol).first()
+        if server_settings is None:
+            raise HTTPException(503,"تعذر تحديد بوابة VPN لإزالة قواعد الوصول البعيد؛ لم يتم حذف العميل")
+        try:
+            forward_gateway=str(ipaddress.ip_interface(server_settings.server_interface).ip)
+            _remote_port_forward_control("deactivate",router_record,forward_gateway)
+        except Exception as exc:
+            raise HTTPException(503,"تعذر إزالة قواعد تحويل المنافذ؛ لم يتم حذف عميل VPN لتجنب ترك قواعد يتيمة") from exc
+        router_record.remote_forward_active=False
+        db.commit()
     radius_required=item.protocol in {"l2tp","sstp"} or item.client_type=="managed_nas"
     credentials={}
     if radius_required:
@@ -1404,6 +1416,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         router.encrypted_vpn_password=""
         router.remote_api_port=None
         router.remote_winbox_port=None
+        router.remote_forward_active=False
         router.connection_status="pending"
         router.last_seen_at=None
         db.commit()
@@ -2601,7 +2614,7 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
     if router is None:
         raise HTTPException(404,"الراوتر غير موجود")
     return {"router_id":router.id,"vpn_protocol":router.vpn_protocol,"vpn_ip":router.vpn_ip,
-        "remote_api_port":router.remote_api_port,"remote_winbox_port":router.remote_winbox_port,
+        "remote_api_port":router.remote_api_port,"remote_winbox_port":router.remote_winbox_port,"remote_forward_active":router.remote_forward_active,
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
 
 

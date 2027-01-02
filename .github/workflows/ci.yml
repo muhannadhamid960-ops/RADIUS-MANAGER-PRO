@@ -32,6 +32,7 @@ jobs:
           bash -n ops/vpn/install-wireguard-manager.sh
           bash -n ops/vpn/install-accel-ppp.sh
           grep -Fq 'bash "$APP_DIR/ops/vpn/install-wireguard-manager.sh"' ops/update.sh
+          grep -Fq 'bash "$APP_DIR/ops/vpn/install-accel-ppp.sh"' ops/update.sh
           python -m py_compile ops/vpn/wireguard-manager.py ops/vpn/wireguard-control-server.py ops/vpn/test_wireguard_manager.py
           python ops/vpn/test_wireguard_manager.py
       - name: Test updater production environment guard

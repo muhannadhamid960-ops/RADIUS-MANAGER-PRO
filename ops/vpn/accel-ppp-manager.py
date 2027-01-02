@@ -103,7 +103,7 @@ def handle_ipsec(action):
             raise ValueError("حجم إعداد IPsec غير صالح.")
         required = ("conn rmp-l2tp", "keyexchange=ikev1", "type=transport",
                     "leftprotoport=17/1701", "rightprotoport=17/1701", "auto=add")
-        if any(token not in config for token in required) or "\n" in config or "\r" in config:
+        if any(token not in config for token in required) or "\r" in config:
             raise ValueError("إعداد L2TP/IPsec لا يطابق القالب الآمن المتوقع.")
         if not secrets.startswith(': PSK "') or not secrets.rstrip().endswith('"') or "\n" in secrets or "\r" in secrets:
             raise ValueError("ملف أسرار IPsec غير صالح.")

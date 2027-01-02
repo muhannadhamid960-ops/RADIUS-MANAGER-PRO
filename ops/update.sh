@@ -71,44 +71,6 @@ fi
 # Advance only when Git can perform a clean fast-forward; never rewrite the working tree or branch history.
 git -C "$APP_DIR" merge --ff-only origin/main
 
-# Install/update the restricted WireGuard manager as part of every application update.
-# This installs tools and the local control socket only; it does not configure or start wg0.
-if [[ -x "$APP_DIR/ops/vpn/install-wireguard-manager.sh" ]]; then
-  bash "$APP_DIR/ops/vpn/install-wireguard-manager.sh"
-else
-  echo "WireGuard manager installer is missing from the checked-out release." >&2
-  exit 1
-fi
-
-# Install the restricted remote MikroTik DNAT/SNAT controller. The installer
-# only installs iptables tooling and a local socket; it adds no firewall rules
-# and does not enable IPv4 forwarding.
-if [[ -x "$APP_DIR/ops/vpn/install-remote-port-forward-manager.sh" ]]; then
-  bash "$APP_DIR/ops/vpn/install-remote-port-forward-manager.sh"
-else
-  echo "Remote port-forward manager installer is missing from the checked-out release." >&2
-  exit 1
-fi
-
-# Provision the dedicated local FreeRADIUS client once for ACCEL-PPP.
-# Existing installations retain their current RADIUS database and secrets.
-if ! grep -q '^RMP_ACCEL_RADIUS_SECRET=' "$ENV_FILE"; then
-  bash "$APP_DIR/radius/setup.sh" "$ENV_FILE"
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
-fi
-
-# Install ACCEL-PPP and strongSwan for the L2TPv2/SSTP server components.
-# The installer builds the daemon but deliberately does not configure/start VPN listeners.
-if [[ -x "$APP_DIR/ops/vpn/install-accel-ppp.sh" ]]; then
-  bash "$APP_DIR/ops/vpn/install-accel-ppp.sh"
-else
-  echo "ACCEL-PPP installer is missing from the checked-out release." >&2
-  exit 1
-fi
-
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"
 PYTHONPATH="$APP_DIR/backend" "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 nginx -t

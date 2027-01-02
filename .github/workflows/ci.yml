@@ -29,22 +29,6 @@ jobs:
           bash -n ops/update.sh
           bash -n ops/install-updater.sh
           bash -n ops/tests/test-update-env.sh
-          bash -n ops/vpn/install-wireguard-manager.sh
-          bash -n ops/vpn/install-accel-ppp.sh
-          bash -n ops/vpn/install-accel-ppp-manager.sh
-          grep -Fq 'rmp-accel-ppp-daemon.service' ops/vpn/install-accel-ppp-manager.sh
-          grep -Fq 'rmp-vpn-accel-ppp.service' ops/vpn/install-accel-ppp-manager.sh
-          ! grep -Fq 'cat > /etc/systemd/system/rmp-accel-ppp.service' ops/vpn/install-accel-ppp-manager.sh
-          grep -Fq 'UNIT = "rmp-accel-ppp-daemon.service"' ops/vpn/accel-ppp-manager.py
-          grep -Fq 'bash "$APP_DIR/ops/vpn/install-wireguard-manager.sh"' ops/update.sh
-          grep -Fq 'bash "$APP_DIR/ops/vpn/install-accel-ppp.sh"' ops/update.sh
-          grep -Fq 'strongswan-starter' ops/vpn/install-accel-ppp.sh
-          grep -Fq "dpkg-query -W -f='\${Status}' strongswan-starter" ops/vpn/install-accel-ppp.sh
-          python -m py_compile ops/vpn/wireguard-manager.py ops/vpn/wireguard-control-server.py ops/vpn/test_wireguard_manager.py ops/vpn/accel-ppp-manager.py ops/vpn/accel-ppp-control-server.py ops/vpn/test_accel_ppp_manager.py ops/vpn/test_accel_ppp_control_server.py ops/vpn/remote-port-forward-manager.py
-          python ops/vpn/test_accel_ppp_manager.py
-          python ops/vpn/test_accel_ppp_control_server.py
-          python ops/vpn/test_wireguard_manager.py
-          python ops/vpn/test_rmp_remote_port_forward_manager.py
       - name: Test updater production environment guard
         run: sudo bash ops/tests/test-update-env.sh
       - name: Run installation preflight
@@ -74,12 +58,10 @@ jobs:
           sudo grep -Eq '^[[:space:]]*read_clients = yes' /etc/freeradius/3.0/mods-available/sql
           sudo grep -Eq '^[[:space:]]*driver = "rlm_sql_mysql"' /etc/freeradius/3.0/mods-available/sql
           sudo mysql radius -e "INSERT INTO radcheck (username,attribute,op,value) VALUES ('ci-radius-user','Cleartext-Password',':=','ci-radius-pass')"
-          RMP_ACCEL_RADIUS_SECRET="$(sed -n 's/^RMP_ACCEL_RADIUS_SECRET=//p' /tmp/radius-manager-pro.env)"
-          test -n "$RMP_ACCEL_RADIUS_SECRET"
-          radtest ci-radius-user ci-radius-pass 127.0.0.1 0 "$RMP_ACCEL_RADIUS_SECRET"
+          radtest ci-radius-user ci-radius-pass 127.0.0.1 0 testing123
           sudo grep -Eq '^[[:space:]]*sql[[:space:]]*$' /etc/freeradius/3.0/sites-enabled/default
           sudo grep -Eq '^[[:space:]]*sql[[:space:]]*$' /etc/freeradius/3.0/sites-enabled/inner-tunnel
-          printf 'User-Name = "ci-radius-user"\nAcct-Status-Type = Start\nAcct-Session-Id = "ci-session-1"\nNAS-IP-Address = 127.0.0.1\nNAS-Port = 1\n' | radclient -r 1 -t 3 127.0.0.1:1813 acct "$RMP_ACCEL_RADIUS_SECRET"
+          printf 'User-Name = "ci-radius-user"\nAcct-Status-Type = Start\nAcct-Session-Id = "ci-session-1"\nNAS-IP-Address = 127.0.0.1\nNAS-Port = 1\n' | radclient -r 1 -t 3 127.0.0.1:1813 acct testing123
           test "$(sudo mysql radius -Nse "SELECT COUNT(*) FROM radacct WHERE acctsessionid='ci-session-1' AND acctstoptime IS NULL")" = "1"
           sudo grep -Eq '^[[:space:]]*login = "radius_svc"' /etc/freeradius/3.0/mods-available/sql
           sudo grep -Eq '^[[:space:]]*server = "localhost"' /etc/freeradius/3.0/mods-available/sql

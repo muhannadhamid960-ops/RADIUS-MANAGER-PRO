@@ -843,21 +843,21 @@ async def detect_vpn_server_endpoint(request:Request):
             if token_response.is_success:
                 metadata=await client.get("http://169.254.169.254/latest/meta-data/public-ipv4",headers={"X-aws-ec2-metadata-token":token_response.text})
                 if metadata.is_success:
-                    candidates.append(metadata.text.strip())
+                    candidates.append((metadata.text.strip(),"aws-metadata"))
         except httpx.HTTPError:
             pass
         for url in ("https://api.ipify.org","https://checkip.amazonaws.com"):
             if candidates: break
             try:
                 response=await client.get(url)
-                if response.is_success: candidates.append(response.text.strip())
+                if response.is_success: candidates.append((response.text.strip(),"external-lookup"))
             except httpx.HTTPError:
                 continue
-    for value in candidates:
+    for value,source in candidates:
         try:
             address=ipaddress.ip_address(value)
             if isinstance(address,ipaddress.IPv4Address) and address.is_global:
-                return {"public_ip":str(address),"source":"aws-metadata" if "169.254" not in value else "external-lookup"}
+                return {"public_ip":str(address),"source":source}
         except ValueError:
             continue
     raise HTTPException(503,"تعذر اكتشاف عنوان IPv4 عام. تحقق من اتصال الإنترنت أو اربط Elastic IP بخادم Ubuntu")

@@ -27,6 +27,7 @@ fi
 
 if command -v accel-pppd >/dev/null 2>&1 && [[ -f "$INSTALL_MARKER" ]] && [[ "$(cat "$INSTALL_MARKER")" == "$VERSION" ]]; then
   echo "ACCEL-PPP $VERSION مثبت بالفعل."
+  bash "$(dirname "$0")/install-accel-ppp-manager.sh"
   exit 0
 fi
 

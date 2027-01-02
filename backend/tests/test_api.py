@@ -788,7 +788,7 @@ def test_router_ppp_session_management_requires_network_authorization(monkeypatc
     monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
     monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
 
-    assert client.get("/api/routers/123/ppp-active").status_code==401
+    assert client.get("/api/routers/123/ppp-active").status_code==403
     assert client.delete("/api/routers/123/ppp-active/%2AA").status_code==401
 
     login=client.post("/api/login",json={

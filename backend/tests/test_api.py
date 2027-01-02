@@ -132,6 +132,11 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
         conn.execute(text("INSERT INTO radacct (radacctid,username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctsessiontime,acctinputoctets,acctoutputoctets,callingstationid,acctstoptime) VALUES (1,'ci-user-01','192.0.2.10','10.0.0.5','2027-01-01 10:00:00',NULL,60,1024,2048,'AA:BB:CC:DD:EE:FF',NULL)"))
     sessions = client.get("/api/radius/sessions", headers=headers).json()
     assert len(sessions) == 1 and sessions[0]["username"] == "ci-user-01"
+    assert sessions[0]["subscriber_id"] == subscriber_id
+    assert sessions[0]["full_name"] == "CI Test User"
+    assert sessions[0]["download_bytes"] == 2048
+    assert sessions[0]["upload_bytes"] == 1024
+    assert sessions[0]["session_seconds"] == 60
 
     invoices = client.get("/api/invoices", headers=headers).json()
     assert len(invoices) == 1

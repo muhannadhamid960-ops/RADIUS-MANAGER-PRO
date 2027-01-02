@@ -1081,6 +1081,8 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
                 validate_public=base64.b64decode(client.client_public_key,validate=True)
                 if address.version!=4 or len(validate_public)!=32:
                     continue
+                if address not in ipaddress.ip_network(settings.client_pool,strict=False):
+                    raise HTTPException(409,"عنوان عميل WireGuard خارج مجال عناوين الخادم: "+str(client.id))
             except (ValueError,TypeError):
                 continue
             lines.extend(["","[Peer]","# Managed client "+str(client.id),

@@ -1153,6 +1153,78 @@ def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_s
     return {"action":action,"success":True,
             "message":"تم إرسال إعداد WireGuard إلى المدير الآمن؛ تحقق من الحالة قبل اعتبار النفق متصلاً."}
 
+@app.post("/api/vpn/server-actions/accel-ppp")
+def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    action=payload.get("action") if isinstance(payload,dict) else None
+    protocol=payload.get("protocol","l2tp") if isinstance(payload,dict) else "l2tp"
+    if action not in {"status","validate","apply","start","stop","restart"}:
+        raise HTTPException(422,"إجراء ACCEL-PPP غير مسموح")
+    if protocol not in {"l2tp","sstp"}:
+        raise HTTPException(422,"بروتوكول ACCEL-PPP غير صالح")
+    config=None
+    if action=="apply":
+        settings=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
+        if settings is None:
+            raise HTTPException(409,"احفظ إعدادات خادم VPN أولاً")
+        radius_secret=os.getenv("RMP_ACCEL_RADIUS_SECRET","")
+        if len(radius_secret)<16 or any(ch in radius_secret for ch in ",\\n\\r"):
+            raise HTTPException(503,"اضبط RMP_ACCEL_RADIUS_SECRET بقيمة قوية لا تقل عن 16 حرفاً، وتأكد من تطابقها مع عميل FreeRADIUS المحلي.")
+        network=ipaddress.ip_network(settings.client_pool,strict=False)
+        interface=ipaddress.ip_interface(settings.server_interface)
+        first=int(network.network_address)+2
+        last=int(network.broadcast_address)-1
+        if last<=first:
+            raise HTTPException(422,"شبكة عناوين VPN صغيرة جداً لتوليد مجال العملاء")
+        pool_name="rmp_"+protocol
+        modules=["log_file",protocol,"auth_mschap_v2","radius","ippool"]
+        lines=["[modules]",*modules,"","[core]","log-error=/var/log/accel-ppp/core.log","thread-count=4",
+               "","[ppp]","verbose=1","min-mtu=1280","mtu="+str(min(settings.mtu,1452)),
+               "mru="+str(min(settings.mtu,1452)),"ipv4=require","ipv6=deny",
+               "lcp-echo-interval=20","lcp-echo-timeout=120",
+               "","["+protocol+"]","verbose=1","bind=0.0.0.0","port="+str(settings.listen_port),
+               "ip-pool="+pool_name,
+               "","[radius]","nas-identifier=radius-manager-pro","nas-ip-address=127.0.0.1",
+               "server=127.0.0.1,"+radius_secret+",auth-port=1812,acct-port=1813,req-limit=50",
+               "acct-interim-interval=300",
+               "","[ip-pool]","gw-ip-address="+str(interface.ip),
+               str(ipaddress.IPv4Address(first))+"-"+str(ipaddress.IPv4Address(last))+","+pool_name,
+               "","[dns]"]
+        dns=[x.strip() for x in settings.dns_servers.split(",") if x.strip()]
+        for i,value in enumerate(dns[:2],1):
+            lines.append("dns"+str(i)+"="+value)
+        if protocol=="sstp":
+            raise HTTPException(409,"إعداد SSTP يتطلب حالياً مسار ملف الشهادة ومسار المفتاح الخاص بشكل منفصل؛ لم يتم تشغيل خدمة بشهادة غير مكتملة.")
+        config="\\n".join(lines)+"\\n"
+    request_data={"action":action}
+    if action=="apply":
+        request_data["config"]=config
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+            control.settimeout(100)
+            control.connect("/run/rmp-vpn-accel-ppp.sock")
+            control.sendall((json.dumps(request_data)+"\\n").encode("utf-8"))
+            chunks=[]
+            while True:
+                part=control.recv(8192)
+                if not part: break
+                chunks.append(part)
+                if b"\\n" in part: break
+        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+    except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
+        raise HTTPException(503,"مدير ACCEL-PPP غير مثبت أو مقبس التحكم غير متاح؛ نفّذ تحديث النظام أولاً")
+    if not result.get("success"):
+        raise HTTPException(503,"تعذر تنفيذ إجراء ACCEL-PPP؛ تحقق من إعدادات الخادم وسجلات الخدمة.")
+    output=result.get("output","").strip()
+    if action=="status":
+        state=output if output in {"active","inactive","failed","activating","deactivating"} else "unknown"
+        return {"action":action,"service_state":state,"protocol":protocol}
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.accel_ppp."+action,
+        target=protocol,details="ACCEL-PPP service action requested"))
+    db.commit()
+    return {"action":action,"success":True,"protocol":protocol,
+            "message":output or "تم تنفيذ الإجراء. تحقق من حالة الخدمة والاتصال الفعلي."}
+
 @app.get("/api/vpn/server-config/wireguard")
 def preview_wireguard_server_config(request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)

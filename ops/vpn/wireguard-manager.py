@@ -2,6 +2,7 @@
 """Restricted root-owned WireGuard service manager for RADIUS MANAGER PRO."""
 import base64
 import ipaddress
+import json
 import os
 import re
 import subprocess
@@ -140,11 +141,30 @@ def apply_config():
 def main():
     if os.geteuid() != 0:
         raise SystemExit("This helper must run as root.")
-    if len(sys.argv) != 2 or sys.argv[1] not in {"status", "start", "stop", "restart", "apply"}:
+    if len(sys.argv) != 2 or sys.argv[1] not in {"status", "peers", "start", "stop", "restart", "apply"}:
         raise SystemExit("Usage: rmp-vpn-wireguard {status|start|stop|restart|apply}")
     action = sys.argv[1]
     if action == "apply":
         apply_config()
+        return
+    if action == "peers":
+        result = run(["/usr/bin/wg", "show", "wg0", "dump"], check=False)
+        peers = []
+        if result.returncode == 0:
+            for line in result.stdout.splitlines()[1:]:
+                fields = line.split("\\t")
+                if len(fields) != 8:
+                    continue
+                public_key, _preshared_key, endpoint, allowed_ips, handshake, rx, tx, keepalive = fields
+                if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", public_key):
+                    continue
+                peers.append({"public_key": public_key, "endpoint": endpoint,
+                              "allowed_ips": allowed_ips,
+                              "latest_handshake": int(handshake) if handshake.isdigit() else 0,
+                              "rx_bytes": int(rx) if rx.isdigit() else 0,
+                              "tx_bytes": int(tx) if tx.isdigit() else 0,
+                              "persistent_keepalive": keepalive})
+        print(json.dumps(peers, separators=(",", ":")))
         return
     if action == "status":
         result = run(["/usr/bin/systemctl", "is-active", UNIT], check=False)

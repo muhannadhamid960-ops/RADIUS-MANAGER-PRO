@@ -1041,7 +1041,11 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert "/ip firewall filter remove [find comment=RMP-DENY-WAN-MGMT]" in body["routeros_script"]
     assert "dst-port=8728,8291 action=drop" not in body["routeros_script"]
     assert "/ip service set api address=" not in body["routeros_script"]
+    assert "/ip service set api disabled=no" not in body["routeros_script"]
+    assert "/ip service set winbox disabled=no" not in body["routeros_script"]
     assert "/ip service set winbox address=" not in body["routeros_script"]
+    assert "/ip service set api disabled=no" not in body["routeros_script"]
+    assert "/ip service set winbox disabled=no" not in body["routeros_script"]
     assert applied==[{"action":"apply","protocol":"sstp"},{"action":"status","protocol":"sstp"},{"action":"restart","protocol":"sstp"}]
 
     with radius_test_engine.connect() as conn:

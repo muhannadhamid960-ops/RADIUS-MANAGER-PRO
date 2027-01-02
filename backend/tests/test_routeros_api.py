@@ -22,7 +22,7 @@ def test_routeros_sentence_parses_reply_attributes():
     left, right = socket.socketpair()
     try:
         left.sendall(encode_word("!re") + encode_word("=name=ether1") +
-                     encode_word("=running=true") + b"\\x00")
+                     encode_word("=running=true") + b"\x00")
         kind, attributes = parse_sentence(read_sentence(right))
         assert kind == "!re"
         assert attributes == {"name": "ether1", "running": "true"}
@@ -34,7 +34,7 @@ def test_routeros_sentence_parses_reply_attributes():
 def test_routeros_rejects_invalid_length_prefix():
     left, right = socket.socketpair()
     try:
-        left.sendall(b"\\xf1")
+        left.sendall(b"\xf1")
         try:
             decode_length(right)
         except RouterOSAPIError:

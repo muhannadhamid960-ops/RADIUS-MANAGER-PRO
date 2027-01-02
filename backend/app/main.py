@@ -786,7 +786,7 @@ def apply_system_update():
     try:
         fd=os.open(request_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o660)
         try:
-            os.write(fd,b"requested\\n")
+            os.write(fd,b"requested\n")
         finally:
             os.close(fd)
     except OSError:
@@ -2066,7 +2066,7 @@ def vpn_routeros_script(profile_id:int,request:Request,db:Session=Depends(db_ses
         network=ipaddress.ip_interface(item.interface_address).network
         server_ip=network.network_address+1
         if client_ip==server_ip: server_ip=network.network_address+2
-        script=f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro VPN client')}\\n/ip address add address={q(item.interface_address)} interface={q(iface)}\\n/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.allowed_addresses or str(network))} persistent-keepalive=25\\n/interface wireguard print detail where name={q(iface)}"
+        script=f"/interface wireguard add name={q(iface)} private-key={q(credentials['client_private_key'])} comment={q('RADIUS Manager Pro VPN client')}\n/ip address add address={q(item.interface_address)} interface={q(iface)}\n/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.allowed_addresses or str(network))} persistent-keepalive=25\n/interface wireguard print detail where name={q(iface)}"
     elif item.protocol=="l2tp":
         script=f"/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
     else:
@@ -2118,13 +2118,13 @@ def vpn_server_config(profile_id:int,request:Request,db:Session=Depends(db_sessi
             db.add(AuditEvent(actor=decode_token(request.headers.get("authorization","")[7:])["sub"],action="vpn.server_generated",target=item.name,details="protocol=wireguard;server_and_router_keys_generated"))
             db.commit()
         files["/etc/wireguard/wg0.conf"]=(
-            "[Interface]\\n"
-            f"Address = {server_ip}/{network.prefixlen}\\n"
-            f"ListenPort = {item.endpoint_port}\\n"
-            f"PrivateKey = {credentials['server_private_key']}\\n\\n"
-            "[Peer]\\n"
-            f"PublicKey = {credentials['client_public_key']}\\n"
-            f"AllowedIPs = {client_iface.ip}/32\\n"
+            "[Interface]\n"
+            f"Address = {server_ip}/{network.prefixlen}\n"
+            f"ListenPort = {item.endpoint_port}\n"
+            f"PrivateKey = {credentials['server_private_key']}\n\n"
+            "[Peer]\n"
+            f"PublicKey = {credentials['client_public_key']}\n"
+            f"AllowedIPs = {client_iface.ip}/32\n"
         )
         notes.append(f"تم إنشاء مفاتيح الخادم والراوتر داخل النظام. انسخ ملف wg0.conf إلى Ubuntu ثم افتح UDP/{item.endpoint_port} وفعّل خدمة wg-quick@wg0. ولّد سكربت MikroTik من زر ربط الراوتر.")
     elif item.protocol=="l2tp":
@@ -2947,6 +2947,8 @@ async def _remote_vpn_health_loop():
 
 def _disconnect_radius_username(username:str)->dict:
     """Send real RFC 5176 Disconnect-Requests to every NAS with an active session."""
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{2,64}",username):
+        return {"sent":0,"acknowledged":0,"errors":["Invalid RADIUS username"]}
     if radius_engine is None or shutil.which("radclient") is None:
         return {"sent":0,"acknowledged":0,"errors":["FreeRADIUS SQL or radclient is unavailable"]}
     with radius_engine.connect() as conn:
@@ -2967,7 +2969,7 @@ def _disconnect_radius_username(username:str)->dict:
                 secret_file.write(secret)
                 secret_path=secret_file.name
             os.chmod(secret_path,0o600)
-            packet=f'User-Name = "{username}"\\nAcct-Session-Id = "{session_id}"\\nNAS-IP-Address = {nas_ip}\\n'
+            packet=f'User-Name = "{username}"\nAcct-Session-Id = "{session_id}"\nNAS-IP-Address = {nas_ip}\n'
             proc=subprocess.run(["radclient","-r","1","-t","3","-S",secret_path,
                 f"{nas_ip}:{_radius_coa_port()}","disconnect"],input=packet,text=True,
                 capture_output=True,timeout=5,check=False,
@@ -2986,6 +2988,8 @@ def _disconnect_radius_username(username:str)->dict:
 
 def _send_radius_coa_username(username:str, attributes:dict[str,str])->dict:
     """Send RFC 5176 CoA-Request packets to active NAS sessions using their SQL secrets."""
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{2,64}",username):
+        return {"sent":0,"acknowledged":0,"errors":["Invalid RADIUS username"]}
     if radius_engine is None or shutil.which("radclient") is None:
         return {"sent":0,"acknowledged":0,"errors":["FreeRADIUS SQL or radclient is unavailable"]}
     allowed={"Mikrotik-Rate-Limit","WISPr-Bandwidth-Max-Up","WISPr-Bandwidth-Max-Down"}
@@ -3009,9 +3013,9 @@ def _send_radius_coa_username(username:str, attributes:dict[str,str])->dict:
                 secret_file.write(secret)
                 secret_path=secret_file.name
             os.chmod(secret_path,0o600)
-            packet=f'User-Name = "{username}"\\nAcct-Session-Id = "{session_id}"\\nNAS-IP-Address = {nas_ip}\\n'
+            packet=f'User-Name = "{username}"\nAcct-Session-Id = "{session_id}"\nNAS-IP-Address = {nas_ip}\n'
             for name,value in attributes.items():
-                packet+=f'{name} = "{value}"\\n'
+                packet+=f'{name} = "{value}"\n'
             proc=subprocess.run(["radclient","-r","1","-t","3","-S",secret_path,
                 f"{nas_ip}:{_radius_coa_port()}","coa"],input=packet,text=True,
                 capture_output=True,timeout=5,check=False,

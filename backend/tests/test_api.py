@@ -539,6 +539,14 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     from cryptography.fernet import Fernet
     import app.main as api
     from sqlalchemy.pool import StaticPool
+    # Keep this integration test independent from VPN records created by earlier tests.
+    with api.SessionLocal() as cleanup_db:
+        cleanup_db.query(api.VPNClient).filter(api.VPNClient.protocol.in_(["l2tp","sstp"])).delete(synchronize_session=False)
+        cleanup_db.query(api.MikrotikRouter).filter(api.MikrotikRouter.vpn_protocol.in_(["l2tp","sstp"])).update(
+            {api.MikrotikRouter.vpn_protocol:None,api.MikrotikRouter.vpn_ip:None,api.MikrotikRouter.remote_forward_active:False},
+            synchronize_session=False
+        )
+        cleanup_db.commit()
     radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
     with radius_test_engine.begin() as conn:
         conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
@@ -613,7 +621,7 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     # Existing clients must remain inside any subsequently saved server pool.
     conflicting_pool=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
         "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
-        "server_interface":"10.201.0.1/24","client_pool":"10.202.0.0/24",
+        "server_interface":"10.202.0.1/24","client_pool":"10.202.0.0/24",
         "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"Long-IPsec-Secret-123!"
     })
     assert conflicting_pool.status_code==409
@@ -1069,6 +1077,14 @@ def test_remote_router_l2tp_ipsec_provision_registers_radius_and_script(monkeypa
     import app.main as api
     from sqlalchemy.pool import StaticPool
 
+    # This test provisions a fresh L2TP router; discard stale L2TP fixture state.
+    with api.SessionLocal() as cleanup_db:
+        cleanup_db.query(api.VPNClient).filter_by(protocol="l2tp").delete(synchronize_session=False)
+        cleanup_db.query(api.MikrotikRouter).filter_by(vpn_protocol="l2tp").update(
+            {api.MikrotikRouter.vpn_protocol:None,api.MikrotikRouter.vpn_ip:None,api.MikrotikRouter.remote_forward_active:False},
+            synchronize_session=False
+        )
+        cleanup_db.commit()
     radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
     with radius_test_engine.begin() as conn:
         conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))

@@ -965,25 +965,53 @@ def list_vpn_clients(request:Request,protocol:str|None=None,db:Session=Depends(d
 def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_session)):
     claims=_vpn_operator(request)
     router=db.get(MikrotikRouter,payload.router_id)
-    if router is None or not router.active: raise HTTPException(404,"جهاز MikroTik غير موجود أو موقوف")
+    if router is None or not router.active:
+        raise HTTPException(404,"جهاز MikroTik غير موجود أو موقوف")
+    settings=db.query(VPNServerSetting).filter_by(protocol=payload.protocol).first()
+    if settings is None:
+        raise HTTPException(409,"احفظ إعدادات خادم هذا البروتوكول أولاً قبل إضافة العميل")
+    endpoint=_validate_vpn_endpoint(payload.endpoint)
     try:
         address=ipaddress.ip_address(payload.tunnel_ip.strip())
+        pool=ipaddress.ip_network(settings.client_pool,strict=False)
+        server_ip=ipaddress.ip_interface(settings.server_interface).ip
         if address.version!=4 or address.is_unspecified or address.is_multicast or address.is_loopback:
             raise ValueError()
+        if address not in pool or address==server_ip:
+            raise HTTPException(422,"عنوان Tunnel IP يجب أن يقع داخل مجال العملاء المحفوظ للخادم وألا يساوي عنوان الخادم")
     except ValueError:
-        raise HTTPException(422,"عنوان Tunnel IP يجب أن يكون IPv4 صالحاً")
+        raise HTTPException(422,"عنوان Tunnel IP أو مجال العملاء غير صالح")
     if db.query(VPNClient.id).filter_by(protocol=payload.protocol,tunnel_ip=str(address)).first():
         raise HTTPException(409,"عنوان Tunnel IP مستخدم مسبقاً لهذا البروتوكول")
-    if payload.protocol=="wireguard" and len(payload.server_public_key.strip())<40:
-        raise HTTPException(422,"المفتاح العام لخادم WireGuard مطلوب قبل إضافة العميل")
-    if payload.protocol in {"l2tp","sstp"} and (not payload.username.strip() or len(payload.password)<12):
-        raise HTTPException(422,"اسم المستخدم وكلمة مرور قوية من 12 حرفاً مطلوبان")
-    if payload.protocol=="l2tp" and len(payload.ipsec_secret)<16:
-        raise HTTPException(422,"مفتاح IPsec يجب ألا يقل عن 16 حرفاً")
+    if payload.endpoint_port!=settings.listen_port:
+        raise HTTPException(422,"منفذ العميل يجب أن يطابق منفذ الاستماع المحفوظ لخادم VPN")
+    if payload.protocol=="wireguard":
+        if not settings.public_key or payload.server_public_key.strip()!=settings.public_key:
+            raise HTTPException(422,"المفتاح العام لخادم WireGuard لا يطابق المفتاح المحفوظ في إعدادات الخادم")
+    if payload.protocol in {"l2tp","sstp"}:
+        if not payload.username.strip() or len(payload.password)<12:
+            raise HTTPException(422,"اسم مستخدم وكلمة مرور VPN قوية من 12 حرفاً مطلوبان")
+    if payload.protocol=="l2tp":
+        if len(payload.ipsec_secret)<16:
+            raise HTTPException(422,"مفتاح IPsec يجب ألا يقل عن 16 حرفاً")
+        key=os.getenv("RADIUS_FERNET_KEY","")
+        try:
+            server_psk=Fernet(key.encode()).decrypt(settings.encrypted_secret.encode()).decode("utf-8")
+        except (InvalidToken,ValueError,AttributeError):
+            raise HTTPException(409,"احفظ مفتاح IPsec لخادم L2TP أولاً")
+        if not hmac.compare_digest(server_psk,payload.ipsec_secret):
+            raise HTTPException(422,"مفتاح IPsec للعميل يجب أن يطابق المفتاح المشترك لخادم L2TP")
+    radius_required=payload.protocol in {"l2tp","sstp"} or payload.client_type=="managed_nas"
+    if radius_required and radius_engine is None:
+        raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ؛ لا يمكن تسجيل بيانات مصادقة VPN وNAS")
     key=os.getenv("RADIUS_FERNET_KEY","")
-    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    if not key:
+        raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
     credentials={"username":payload.username.strip(),"password":payload.password,"ipsec_secret":payload.ipsec_secret}
     client_public=""
+    radius_secret=os.urandom(32).hex() if payload.client_type=="managed_nas" else ""
+    if radius_secret:
+        credentials["radius_secret"]=radius_secret
     if payload.protocol=="wireguard":
         pair=x25519.X25519PrivateKey.generate()
         private_raw=pair.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
@@ -992,20 +1020,59 @@ def create_vpn_client(payload:VPNClientIn,request:Request,db:Session=Depends(db_
         client_public=base64.b64encode(public_raw).decode()
     encrypted=Fernet(key.encode()).encrypt(json.dumps(credentials).encode()).decode()
     item=VPNClient(router_id=router.id,name=payload.name.strip(),protocol=payload.protocol,
-        client_type=payload.client_type,tunnel_ip=str(address),endpoint=payload.endpoint.strip(),
-        endpoint_port=payload.endpoint_port,server_public_key=payload.server_public_key.strip(),
+        client_type=payload.client_type,tunnel_ip=str(address),endpoint=endpoint,
+        endpoint_port=payload.endpoint_port,server_public_key=settings.public_key if payload.protocol=="wireguard" else "",
         client_public_key=client_public,encrypted_credentials=encrypted,status="pending")
-    db.add(item);db.flush()
-    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.client_created",target=item.name,
-        details=f"router={router.name};protocol={item.protocol};type={item.client_type};tunnel_ip={item.tunnel_ip}"))
+    db.add(item)
+    db.flush()
+    radius_inserted=False
     try:
-        db.commit();db.refresh(item)
-    except IntegrityError:
+        if radius_required:
+            with radius_engine.begin() as conn:
+                if payload.protocol in {"l2tp","sstp"}:
+                    existing_user=conn.execute(text("SELECT id FROM radcheck WHERE username=:username LIMIT 1"),
+                                               {"username":payload.username.strip()}).first()
+                    if existing_user:
+                        raise HTTPException(409,"اسم مستخدم VPN موجود مسبقاً في FreeRADIUS")
+                    conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:username,'Cleartext-Password',':=',:password)"),
+                                 {"username":payload.username.strip(),"password":payload.password})
+                if payload.client_type=="managed_nas":
+                    existing_nas=conn.execute(text("SELECT id FROM nas WHERE nasname=:ip LIMIT 1"),
+                                              {"ip":str(address)}).first()
+                    if existing_nas:
+                        raise HTTPException(409,"عنوان Tunnel IP مسجل مسبقاً كجهاز NAS في FreeRADIUS")
+                    conn.execute(text("INSERT INTO nas (nasname,shortname,type,secret,description) VALUES (:ip,:short,'other',:secret,:description)"),
+                                 {"ip":str(address),"short":"rmp-vpn-"+str(item.id),
+                                  "secret":radius_secret,"description":"RMP VPN Client "+str(item.id)})
+            radius_inserted=True
+        db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.client_created",target=item.name,
+            details=f"router={router.name};protocol={item.protocol};type={item.client_type};tunnel_ip={item.tunnel_ip}"))
+        db.commit()
+        db.refresh(item)
+    except HTTPException:
         db.rollback()
-        raise HTTPException(409,"عنوان Tunnel IP مستخدم مسبقاً لهذا البروتوكول")
+        raise
+    except Exception:
+        db.rollback()
+        if radius_inserted:
+            try:
+                with radius_engine.begin() as conn:
+                    if payload.protocol in {"l2tp","sstp"}:
+                        conn.execute(text("DELETE FROM radcheck WHERE username=:username AND attribute='Cleartext-Password' AND value=:password"),
+                                     {"username":payload.username.strip(),"password":payload.password})
+                    if payload.client_type=="managed_nas":
+                        conn.execute(text("DELETE FROM nas WHERE nasname=:ip AND description=:description"),
+                                     {"ip":str(address),"description":"RMP VPN Client "+str(item.id)})
+            except Exception:
+                pass
+        raise HTTPException(503,"تعذرت مزامنة بيانات عميل VPN مع قاعدة FreeRADIUS؛ لم يتم اعتماد الإضافة")
+    radius_ready=_vpn_radius_restart() if radius_required else True
+    message="تم تسجيل العميل وتشفير بياناته ومزامنة RADIUS."
+    if radius_required and not radius_ready:
+        message+=" تمت كتابة السجلات في قاعدة RADIUS لكن تعذر إعادة تشغيل FreeRADIUS؛ أعد تشغيله لتحميل NAS الجديد."
     return {"id":item.id,"name":item.name,"protocol":item.protocol,"client_type":item.client_type,
-            "tunnel_ip":item.tunnel_ip,"status":item.status,
-            "message":"تم تسجيل عميل VPN وتشفير بياناته. لم يتم إعداد الخادم أو تنفيذ الاتصال بعد."}
+            "tunnel_ip":item.tunnel_ip,"status":item.status,"radius_ready":radius_ready,
+            "message":message}
 
 @app.post("/api/vpn/clients/{client_id}/ping")
 def ping_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)):

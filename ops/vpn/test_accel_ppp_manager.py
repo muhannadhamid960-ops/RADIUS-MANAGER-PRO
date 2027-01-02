@@ -66,15 +66,15 @@ conn rmp-l2tp
 """
 
     def test_accepts_strong_l2tp_ipsec_payload(self):
-        self.assertTrue(module.validate_ipsec_payload(self.valid_ipsec_config(), ': PSK "long-safe-secret-123"\\n'))
+        self.assertTrue(module.validate_ipsec_payload(self.valid_ipsec_config(), ': PSK "long-safe-secret-123"\n'))
 
     def test_rejects_ipsec_config_injection(self):
         with self.assertRaisesRegex(ValueError, "قالب"):
-            module.validate_ipsec_payload(self.valid_ipsec_config() + "# injected\\n", ': PSK "long-safe-secret-123"\\n')
+            module.validate_ipsec_payload(self.valid_ipsec_config() + "# injected\n", ': PSK "long-safe-secret-123"\n')
 
     def test_rejects_multiline_ipsec_secret(self):
         with self.assertRaisesRegex(ValueError, "أسرار"):
-            module.validate_ipsec_payload(self.valid_ipsec_config(), ': PSK "long-safe-secret-123"\\n: RSA "bad"\\n')
+            module.validate_ipsec_payload(self.valid_ipsec_config(), ': PSK "long-safe-secret-123"\n: RSA "bad"\n')
 
     def test_accepts_generated_l2tp_server_config(self):
         config = """[modules]

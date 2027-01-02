@@ -1404,3 +1404,62 @@ def test_internal_coa_sender_uses_active_nas_secret_and_requires_ack(monkeypatch
     assert 'Acct-Session-Id = "session-44"' in captured["packet"]
     assert 'Mikrotik-Rate-Limit = "10M/50M"' in captured["packet"]
     radius_test_engine.dispose()
+
+
+def test_subscriber_sync_writes_multivendor_radius_attributes_and_mac_binding(monkeypatch):
+    from app.security import _password_hash
+    from datetime import date,timedelta
+    import app.main as api
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
+    from cryptography.fernet import Fernet
+
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Multi Vendor Policy Plan","download_mbps":50,"upload_mbps":10,
+        "validity_days":30,"price":18000,"mikrotik_address_list":"SUBSCRIBERS",
+        "framed_pool":"standard-pool","idle_timeout":600,"session_timeout":3600,
+        "mikrotik_recv_limit_bytes":102400,"mikrotik_xmit_limit_bytes":204800
+    })
+    assert plan.status_code==201,plan.text
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"vendor-policy-user","full_name":"Vendor Policy User","phone":"000",
+        "calling_station_id":"aa-bb-cc-dd-ee-ff","framed_ip_address":"10.88.0.8"
+    })
+    assert subscriber.status_code==201,subscriber.text
+    today=date.today()
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":today.isoformat(),"end_date":(today+timedelta(days=29)).isoformat()
+    })
+    assert subscription.status_code==201,subscription.text
+    credential=client.post(f"/api/subscribers/{subscriber.json()['id']}/credentials",headers=headers,
+        json={"password":"Strong-RADIUS-Pass-123"})
+    assert credential.status_code==200,credential.text
+    with radius_test_engine.connect() as conn:
+        checks={row["attribute"]:row["value"] for row in conn.execute(
+            api.text("SELECT attribute,value FROM radcheck WHERE username='vendor-policy-user'")).mappings()}
+        replies={row["attribute"]:row["value"] for row in conn.execute(
+            api.text("SELECT attribute,value FROM radreply WHERE username='vendor-policy-user'")).mappings()}
+    assert checks["Calling-Station-Id"]=="AA:BB:CC:DD:EE:FF"
+    assert replies["Mikrotik-Rate-Limit"]=="10M/50M"
+    assert replies["WISPr-Bandwidth-Max-Down"]=="50000000"
+    assert replies["WISPr-Bandwidth-Max-Up"]=="10000000"
+    assert replies["Mikrotik-Address-List"]=="SUBSCRIBERS"
+    assert replies["Framed-Pool"]=="standard-pool"
+    assert replies["Idle-Timeout"]=="600"
+    assert replies["Mikrotik-Recv-Limit"]=="102400"
+    assert replies["Mikrotik-Xmit-Limit"]=="204800"
+    assert replies["Framed-IP-Address"]=="10.88.0.8"
+    assert int(replies["Session-Timeout"])<=3600
+    radius_test_engine.dispose()

@@ -1431,8 +1431,10 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
         if client_protocol=="wireguard":
             wireguard_server_action({"action":"apply"},request,db)
         elif client_protocol=="sstp":
-            accel_ppp_server_action({"action":"apply","protocol":"sstp"},request,db)
-        server_config_ready=True
+            accel_result=_apply_accel_ppp_configuration("sstp",request,db)
+            server_config_ready=accel_result["state"] in {"applied","configured"}
+        else:
+            server_config_ready=True
     except Exception:
         server_config_ready=False
     return {"deleted":True,"client_id":client_id,"radius_ready":radius_ready,
@@ -2500,6 +2502,18 @@ def toggle_plan(plan_id:int,db:Session=Depends(db_session)):
     return item
 
 
+def _apply_accel_ppp_configuration(protocol:str,request:Request,db:Session):
+    accel_ppp_server_action({"action":"apply","protocol":protocol},request,db)
+    status=accel_ppp_server_action({"action":"status","protocol":protocol},request,db)
+    state=status.get("service_state")
+    if state=="active":
+        restarted=accel_ppp_server_action({"action":"restart","protocol":protocol},request,db)
+        return {"state":"applied","message":restarted.get("message","تم إعادة تشغيل خادم ACCEL-PPP بالإعداد الجديد.")}
+    if state=="inactive":
+        return {"state":"configured","message":"تم حفظ إعداد ACCEL-PPP والتحقق منه، لكن الخدمة متوقفة؛ شغّل خادم SSTP بعد مراجعة إعداداته."}
+    return {"state":"pending","message":"تم حفظ إعداد ACCEL-PPP، لكن حالة الخدمة غير مؤكدة؛ تحقق من مدير الخدمة قبل تشغيل الراوتر."}
+
+
 @app.post("/api/routers/{router_id}/remote-vpn/provision",status_code=201)
 def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,request:Request,db:Session=Depends(db_session)):
     claims=_vpn_operator(request)
@@ -2601,9 +2615,9 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                 server_peer_status="applied"
                 server_apply_message="تم تطبيق Peer على خادم WireGuard وإعادة تحميل الخدمة."
             else:
-                accel_ppp_server_action({"action":"apply","protocol":"sstp"},request,db)
-                server_peer_status="applied"
-                server_apply_message="تم تطبيق إعداد SSTP على خادم ACCEL-PPP."
+                accel_result=_apply_accel_ppp_configuration("sstp",request,db)
+                server_peer_status=accel_result["state"]
+                server_apply_message=accel_result["message"]
         except Exception as apply_error:
             server_peer_status="pending"
             server_apply_message="حُفظت بيانات العميل، لكن تطبيق إعداد الخادم تعذر: "+(str(apply_error.detail) if isinstance(apply_error,HTTPException) else "تحقق من حالة مدير VPN وإعداداته.")

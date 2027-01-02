@@ -44,6 +44,20 @@ class AccelManagerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "0600"):
                 module.validate_config()
 
+    def test_accepts_strong_l2tp_ipsec_payload(self):
+        config = "config setup\\n    uniqueids=no\\nconn rmp-l2tp\\n    keyexchange=ikev1\\n    authby=secret\\n    type=transport\\n    leftprotoport=17/1701\\n    rightprotoport=17/1701\\n    auto=add\\n"
+        self.assertTrue(module.validate_ipsec_payload(config, ': PSK "long-safe-secret-123"\\n'))
+
+    def test_rejects_ipsec_config_injection(self):
+        config = "conn rmp-l2tp\\nkeyexchange=ikev1\\nauthby=secret\\ntype=transport\\nleftprotoport=17/1701\\nrightprotoport=17/1701\\nauto=add\\n# injected\\r"
+        with self.assertRaisesRegex(ValueError, "قالب"):
+            module.validate_ipsec_payload(config, ': PSK "long-safe-secret-123"\\n')
+
+    def test_rejects_multiline_ipsec_secret(self):
+        config = "conn rmp-l2tp\\nkeyexchange=ikev1\\nauthby=secret\\ntype=transport\\nleftprotoport=17/1701\\nrightprotoport=17/1701\\nauto=add\\n"
+        with self.assertRaisesRegex(ValueError, "أسرار"):
+            module.validate_ipsec_payload(config, ': PSK "secret"\\n: RSA "bad"\\n')
+
 
 if __name__ == "__main__":
     unittest.main()

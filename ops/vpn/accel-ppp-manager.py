@@ -123,7 +123,11 @@ def handle_ipsec(action):
             raise ValueError("يجب تطبيق إعدادات L2TP/IPsec أولاً.")
         if Path("/etc/ipsec.secrets").stat().st_mode & 0o077:
             raise ValueError("صلاحيات /etc/ipsec.secrets يجب أن تكون 0600.")
-    command = {"ipsec-start": "start", "ipsec-stop": "stop", "ipsec-restart": "restart"}[action]
+    if action == "ipsec-start":
+        run(["/usr/bin/systemctl", "enable", "--now", unit])
+        print("strongSwan enabled and started.")
+        return
+    command = {"ipsec-stop": "stop", "ipsec-restart": "restart"}[action]
     run(["/usr/bin/systemctl", command, unit])
     print("strongSwan " + command + " requested.")
 
@@ -172,8 +176,12 @@ def main():
         if action == "validate":
             print("Configuration validated: " + ",".join(report["protocols"]))
             return
-    run(["/usr/bin/systemctl", action, UNIT])
-    print("ACCEL-PPP " + action + " requested.")
+    if action == "start":
+        run(["/usr/bin/systemctl", "enable", "--now", UNIT])
+        print("ACCEL-PPP enabled and started.")
+    else:
+        run(["/usr/bin/systemctl", action, UNIT])
+        print("ACCEL-PPP " + action + " requested.")
 
 
 if __name__ == "__main__":

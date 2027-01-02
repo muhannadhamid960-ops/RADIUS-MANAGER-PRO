@@ -32,6 +32,10 @@ jobs:
           bash -n ops/vpn/install-wireguard-manager.sh
           bash -n ops/vpn/install-accel-ppp.sh
           bash -n ops/vpn/install-accel-ppp-manager.sh
+          grep -Fq 'rmp-accel-ppp-daemon.service' ops/vpn/install-accel-ppp-manager.sh
+          grep -Fq 'rmp-vpn-accel-ppp.service' ops/vpn/install-accel-ppp-manager.sh
+          ! grep -Fq 'cat > /etc/systemd/system/rmp-accel-ppp.service' ops/vpn/install-accel-ppp-manager.sh
+          grep -Fq 'UNIT = "rmp-accel-ppp-daemon.service"' ops/vpn/accel-ppp-manager.py
           grep -Fq 'bash "$APP_DIR/ops/vpn/install-wireguard-manager.sh"' ops/update.sh
           grep -Fq 'bash "$APP_DIR/ops/vpn/install-accel-ppp.sh"' ops/update.sh
           python -m py_compile ops/vpn/wireguard-manager.py ops/vpn/wireguard-control-server.py ops/vpn/test_wireguard_manager.py ops/vpn/accel-ppp-manager.py ops/vpn/accel-ppp-control-server.py ops/vpn/test_accel_ppp_manager.py

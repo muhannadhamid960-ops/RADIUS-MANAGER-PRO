@@ -59,3 +59,18 @@ def test_remote_forward_rejects_shell_like_router_id():
         pass
     else:
         raise AssertionError("non-integer router id was accepted")
+
+
+def test_remote_forward_state_is_persisted_and_removed_atomically(tmp_path, monkeypatch):
+    manager.STATE = tmp_path / "active.json"
+    installed = []
+    monkeypatch.setattr(manager, "install_rules", lambda planned: installed.append(planned))
+    activated = manager.change("activate", valid_request())
+    assert activated["active"] is True
+    assert len(manager.load_state()) == 1
+    assert len(installed) == 1
+
+    monkeypatch.setattr(manager, "remove_rules", lambda planned: len(planned))
+    deactivated = manager.change("deactivate", valid_request())
+    assert deactivated["active"] is False
+    assert manager.load_state() == []

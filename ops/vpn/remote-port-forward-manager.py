@@ -6,9 +6,12 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 VPN_NET = ipaddress.ip_network("10.99.0.0/16")
 GATEWAY = ipaddress.ip_address("10.99.0.1")
+STATE = Path("/var/lib/rmp-remote-port-forward/active.json")
 
 
 def iptables():
@@ -58,35 +61,56 @@ def rules(data):
     return result
 
 
-def change(action, data):
-    if action not in {"activate", "deactivate", "status"}:
-        raise ValueError("Unsupported action")
-    planned = rules(data)
+def load_state():
+    try:
+        value = json.loads(STATE.read_text(encoding="utf-8"))
+        if not isinstance(value, list):
+            raise ValueError("Invalid persisted forwarding state")
+        return value
+    except FileNotFoundError:
+        return []
+
+
+def save_state(entries):
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=".active.", dir=str(STATE.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(entries, stream, separators=(",", ":"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, STATE)
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+
+
+def install_rules(planned):
     binary = iptables()
-    if action == "status":
-        present = []
+    if not os.path.exists("/proc/sys/net/ipv4/ip_forward"):
+        raise RuntimeError("IPv4 forwarding sysctl is unavailable")
+    with open("/proc/sys/net/ipv4/ip_forward", encoding="ascii") as stream:
+        if stream.read().strip() != "1":
+            raise RuntimeError("IPv4 forwarding is disabled; enable it explicitly after reviewing host routing")
+    completed = []
+    try:
         for table, chain, args, _ in planned:
             check = run([binary, "-w", "5", "-t", table, "-C", chain, *args])
-            present.append(check.returncode == 0)
-        return {"active": bool(present) and all(present), "rules_present": sum(present), "rules_expected": len(present)}
-    if action == "activate":
-        if not os.path.exists("/proc/sys/net/ipv4/ip_forward") or open("/proc/sys/net/ipv4/ip_forward", encoding="ascii").read().strip() != "1":
-            raise RuntimeError("IPv4 forwarding is disabled; enable it explicitly after reviewing host routing")
-        completed = []
-        try:
-            for table, chain, args, _ in planned:
-                check = run([binary, "-w", "5", "-t", table, "-C", chain, *args])
-                if check.returncode == 0:
-                    continue
-                add = run([binary, "-w", "5", "-t", table, "-I", chain, "1", *args])
-                if add.returncode:
-                    raise RuntimeError("iptables rejected a managed forwarding rule")
-                completed.append((table, chain, args))
-        except Exception:
-            for table, chain, args in reversed(completed):
-                run([binary, "-w", "5", "-t", table, "-D", chain, *args])
-            raise
-        return {"active": True, "rules_expected": len(planned)}
+            if check.returncode == 0:
+                continue
+            add = run([binary, "-w", "5", "-t", table, "-I", chain, "1", *args])
+            if add.returncode:
+                raise RuntimeError("iptables rejected a managed forwarding rule")
+            completed.append((table, chain, args))
+    except Exception:
+        for table, chain, args in reversed(completed):
+            run([binary, "-w", "5", "-t", table, "-D", chain, *args])
+        raise
+
+
+def remove_rules(planned):
+    binary = iptables()
     removed = 0
     for table, chain, args, _ in reversed(planned):
         while True:
@@ -94,16 +118,56 @@ def change(action, data):
             if result.returncode:
                 break
             removed += 1
+    return removed
+
+
+def change(action, data):
+    if action not in {"activate", "deactivate", "status"}:
+        raise ValueError("Unsupported action")
+    planned = rules(data)
+    if action == "status":
+        binary = iptables()
+        present = [run([binary, "-w", "5", "-t", table, "-C", chain, *args]).returncode == 0
+                   for table, chain, args, _ in planned]
+        return {"active": bool(present) and all(present), "rules_present": sum(present), "rules_expected": len(present)}
+    rid = str(validate(data)[0])
+    if action == "activate":
+        install_rules(planned)
+        entries = [item for item in load_state() if str(item.get("router_id")) != rid]
+        entries.append(data)
+        try:
+            save_state(entries)
+        except Exception:
+            remove_rules(planned)
+            raise
+        return {"active": True, "rules_expected": len(planned)}
+    removed = remove_rules(planned)
+    entries = [item for item in load_state() if str(item.get("router_id")) != rid]
+    save_state(entries)
     return {"active": False, "rules_removed": removed, "rules_expected": len(planned)}
+
+
+def restore_all():
+    entries = load_state()
+    restored = 0
+    for item in entries:
+        planned = rules(item)
+        install_rules(planned)
+        restored += 1
+    return {"restored": restored}
 
 
 def main():
     if os.geteuid() != 0:
         raise SystemExit("Must run as root")
     if len(sys.argv) != 2:
-        raise SystemExit("Usage: rmp-remote-port-forward {activate|deactivate|status}")
-    request = json.load(sys.stdin)
-    result = change(sys.argv[1], request)
+        raise SystemExit("Usage: rmp-remote-port-forward {activate|deactivate|status|restore}")
+    action = sys.argv[1]
+    if action == "restore":
+        result = restore_all()
+    else:
+        request = json.load(sys.stdin)
+        result = change(action, request)
     print(json.dumps({"success": True, **result}, separators=(",", ":")))
 
 

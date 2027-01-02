@@ -32,6 +32,17 @@ SessionLocal=sessionmaker(bind=engine,autoflush=False,autocommit=False)
 RADIUS_DATABASE_URL=os.getenv("RADIUS_DATABASE_URL","")
 radius_engine=create_engine(RADIUS_DATABASE_URL,pool_pre_ping=True) if RADIUS_DATABASE_URL else None
 
+def _radius_coa_port():
+    raw=os.getenv("RADIUS_COA_PORT","3799").strip()
+    try:
+        port=int(raw)
+    except (TypeError,ValueError):
+        raise HTTPException(503,"إعداد RADIUS_COA_PORT غير صالح؛ يجب أن يكون منفذ UDP بين 1 و65535")
+    if not 1 <= port <= 65535:
+        raise HTTPException(503,"إعداد RADIUS_COA_PORT غير صالح؛ يجب أن يكون منفذ UDP بين 1 و65535")
+    return port
+
+
 class Base(DeclarativeBase): pass
 
 class LoginAttempt(Base):
@@ -1267,10 +1278,12 @@ def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(
         radius_secret=credentials.get("radius_secret","")
         if not radius_secret:
             raise HTTPException(409,"سر RADIUS الخاص بهذا الراوتر غير موجود؛ أعد إنشاء عميل Managed NAS")
+        coa_port=_radius_coa_port()
         script += ("\n/radius remove [find comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+"]"
                    "\n/radius add address="+q(server_ip)+" secret="+q(radius_secret)+
                    " service=ppp,hotspot src-address="+q(item.tunnel_ip)+
                    " timeout=3s comment="+q("RADIUS MANAGER PRO VPN "+str(item.id))+
+                   "\n/radius incoming set accept=yes port="+str(coa_port)+
                    "\n/ppp aaa set use-radius=yes accounting=yes interim-update=5m"+
                    "\n/ip hotspot profile set [find] use-radius=yes")
         warning += " أُضيف إعداد RADIUS للراوتر؛ شغّل الأمر على MikroTik لتفعيل Managed NAS وPPP/Hotspot."
@@ -2038,7 +2051,8 @@ async def disconnect_radius_user(username:str,request:Request,db:Session=Depends
                 secret_path=secret_file.name
             os.chmod(secret_path,0o600)
             proc=await asyncio.create_subprocess_exec(
-                "radclient","-r","1","-t","3","-S",secret_path,f'{row["nasipaddress"]}:1700',"disconnect",
+            coa_port=_radius_coa_port()
+                "radclient","-r","1","-t","3","-S",secret_path,f'{row["nasipaddress"]}:{coa_port}',"disconnect",
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
             )
             stdout,stderr=await asyncio.wait_for(proc.communicate(packet.encode()),timeout=5)

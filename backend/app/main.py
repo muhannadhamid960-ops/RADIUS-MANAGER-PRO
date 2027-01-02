@@ -454,6 +454,10 @@ class VoucherRedeemIn(BaseModel):
     full_name:str=Field(min_length=2,max_length=160)
     phone:str=Field(default="",max_length=32)
 
+class ResellerRenewalIn(BaseModel):
+    plan_id:int|None=Field(default=None,gt=0)
+    reference:str=Field(default="",max_length=120)
+
 app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
 
 class RouterIn(BaseModel):
@@ -2612,6 +2616,70 @@ def credit_reseller_wallet(reseller_id:int,payload:WalletCreditIn,request:Reques
         details=f"amount={payload.amount}"))
     db.commit()
     return {"reseller_id":reseller.id,"wallet_balance":str(reseller.wallet_balance)}
+
+
+@app.post("/api/resellers/{reseller_id}/subscriptions/{subscription_id}/renew",status_code=201)
+def reseller_renew_subscription(reseller_id:int,subscription_id:int,payload:ResellerRenewalIn,
+    request:Request,db:Session=Depends(db_session)):
+    claims=_finance_claims(request)
+    reseller=db.query(Reseller).filter_by(id=reseller_id).with_for_update().first()
+    if reseller is None or not reseller.active:
+        raise HTTPException(404,"الوكيل غير موجود أو موقوف")
+    current=db.query(Subscription).filter_by(id=subscription_id).with_for_update().first()
+    if current is None:
+        raise HTTPException(404,"الاشتراك غير موجود")
+    subscriber=db.query(Subscriber).filter_by(id=current.subscriber_id).with_for_update().first()
+    if subscriber is None or not subscriber.active:
+        raise HTTPException(409,"المشترك غير موجود أو موقوف")
+    newer=db.query(Subscription.id).filter(
+        Subscription.subscriber_id==subscriber.id,Subscription.id>current.id,
+        Subscription.status=="active").first()
+    if newer:
+        raise HTTPException(409,"يوجد تجديد أحدث لهذا المشترك بالفعل")
+    plan=db.get(Plan,payload.plan_id or current.plan_id)
+    if plan is None or not plan.active:
+        raise HTTPException(404,"الباقة غير موجودة أو موقوفة")
+    amount=Decimal(plan.price).quantize(Decimal("0.01"))
+    if Decimal(reseller.wallet_balance)<amount:
+        raise HTTPException(409,"رصيد محفظة الوكيل لا يكفي لتجديد الاشتراك")
+    start_date=max(date.today(),current.end_date+timedelta(days=1)) if current.status=="active" else date.today()
+    end_date=start_date+timedelta(days=plan.validity_days-1)
+    renewed=Subscription(subscriber_id=subscriber.id,plan_id=plan.id,start_date=start_date,
+        end_date=end_date,status="active")
+    db.add(renewed);db.flush()
+    reseller.wallet_balance=Decimal(reseller.wallet_balance)-amount
+    invoice=Invoice(subscription_id=renewed.id,
+        invoice_number=f"RMP-AG-{datetime.now(timezone.utc):%Y%m%d}-{renewed.id:06d}",
+        amount=amount,currency="IQD",issue_date=start_date,due_date=start_date)
+    db.add(invoice);db.flush()
+    db.add(Payment(invoice_id=invoice.id,amount=amount,method="wallet",
+        reference=payload.reference or f"Reseller {reseller.id}"))
+    db.add(ResellerLedger(reseller_id=reseller.id,entry_type="debit",amount=amount,
+        balance_after=reseller.wallet_balance,reference_type="subscription_renewal",
+        reference_id=renewed.id,note=f"تجديد اشتراك {subscriber.username}"))
+    if reseller.parent_reseller_id:
+        parent=db.query(Reseller).filter_by(id=reseller.parent_reseller_id).with_for_update().first()
+        if parent and parent.active and Decimal(parent.commission_percent)>0:
+            commission=(amount*Decimal(parent.commission_percent)/Decimal("100")).quantize(Decimal("0.01"))
+            if commission:
+                parent.wallet_balance=Decimal(parent.wallet_balance)+commission
+                db.add(ResellerLedger(reseller_id=parent.id,entry_type="commission",amount=commission,
+                    balance_after=parent.wallet_balance,reference_type="subscription_renewal",
+                    reference_id=renewed.id,note=f"عمولة تجديد فرعي للمشترك {subscriber.username}"))
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="reseller.subscription.renewed",
+        target=str(subscriber.id),details=f"reseller={reseller.id};subscription={renewed.id};amount={amount}"))
+    db.commit();db.refresh(renewed)
+    radius_synced=False
+    radius_error=""
+    try:
+        radius_synced=bool(_resync_saved_radius_credential(db,subscriber))
+    except HTTPException as exc:
+        radius_error=str(exc.detail)
+    return {"subscription_id":renewed.id,"subscriber_id":subscriber.id,"plan_id":plan.id,
+        "start_date":start_date.isoformat(),"end_date":end_date.isoformat(),"amount":str(amount),
+        "reseller_id":reseller.id,"wallet_balance":str(reseller.wallet_balance),
+        "radius_synced":radius_synced,"radius_error":radius_error,
+        "message":"تم اعتماد التجديد والخصم محاسبياً." if radius_synced else "تم اعتماد التجديد والخصم؛ مزامنة RADIUS تحتاج متابعة."}
 
 
 @app.get("/api/resellers/{reseller_id}/ledger")

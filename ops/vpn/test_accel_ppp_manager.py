@@ -58,6 +58,51 @@ class AccelManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "أسرار"):
             module.validate_ipsec_payload(config, ': PSK "secret"\n: RSA "bad"\n')
 
+    def test_accepts_generated_l2tp_server_config(self):
+        config = """[modules]
+log_file
+l2tp
+auth_mschap_v2
+radius
+ippool
+
+[core]
+log-error=/var/log/accel-ppp/core.log
+thread-count=4
+
+[ppp]
+verbose=1
+min-mtu=1280
+mtu=1400
+mru=1400
+ipv4=require
+ipv6=deny
+lcp-echo-interval=20
+lcp-echo-timeout=120
+
+[l2tp]
+verbose=1
+bind=0.0.0.0
+port=1701
+ip-pool=rmp_l2tp
+
+[radius]
+nas-identifier=radius-manager-pro
+nas-ip-address=127.0.0.1
+server=127.0.0.1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,auth-port=1812,acct-port=1813,req-limit=50
+acct-interim-interval=300
+
+[ip-pool]
+gw-ip-address=10.201.0.1
+10.201.0.3-10.201.0.254,rmp_l2tp
+
+[dns]
+dns1=1.1.1.1
+"""
+        path = self.write_config(config)
+        with patch.object(module, "CONFIG", path):
+            self.assertEqual(module.validate_config()["protocols"], ["l2tp"])
+
 
 if __name__ == "__main__":
     unittest.main()

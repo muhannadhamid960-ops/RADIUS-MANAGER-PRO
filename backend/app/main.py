@@ -112,6 +112,7 @@ class Plan(Base):
     mikrotik_address_list:Mapped[str]=mapped_column(String(64),default="")
     framed_pool:Mapped[str]=mapped_column(String(64),default="")
     idle_timeout:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
+    session_timeout:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
     mikrotik_recv_limit_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
     mikrotik_xmit_limit_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
@@ -404,6 +405,7 @@ class PlanIn(BaseModel):
     mikrotik_address_list:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.-]*$")
     framed_pool:str=Field(default="",max_length=64,pattern="^[A-Za-z0-9_.-]*$")
     idle_timeout:int=Field(default=0,ge=0,le=604800)
+    session_timeout:int=Field(default=0,ge=0,le=604800)
     mikrotik_recv_limit_bytes:int=Field(default=0,ge=0,le=10**15)
     mikrotik_xmit_limit_bytes:int=Field(default=0,ge=0,le=10**15)
 class PlanOut(PlanIn):
@@ -914,6 +916,8 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Framed-Pool',':=',:v)"),{"u":subscriber.username,"v":plan.framed_pool})
                 if plan.idle_timeout:
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Idle-Timeout',':=',:v)"),{"u":subscriber.username,"v":plan.idle_timeout})
+                if plan.session_timeout:
+                    conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:v)"),{"u":subscriber.username,"v":plan.session_timeout})
                 if plan.mikrotik_recv_limit_bytes:
                     conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Recv-Limit',':=',:v)"),{"u":subscriber.username,"v":plan.mikrotik_recv_limit_bytes})
                 if plan.mikrotik_xmit_limit_bytes:

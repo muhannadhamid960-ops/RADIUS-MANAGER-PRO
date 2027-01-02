@@ -1115,3 +1115,19 @@ def test_remote_router_l2tp_ipsec_provision_registers_radius_and_script(monkeypa
     assert len(replies)==1 and replies[0][1]=="Framed-IP-Address"
     assert replies[0][2]==body["vpn_ip"]
     radius_test_engine.dispose()
+
+
+def test_l2tp_and_sstp_defaults_share_accel_gateway_and_pool(monkeypatch):
+    from app.security import _password_hash
+    import app.main as api
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    assert login.status_code==200
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    l2tp=client.get("/api/vpn/server-settings/l2tp",headers=headers)
+    sstp=client.get("/api/vpn/server-settings/sstp",headers=headers)
+    assert l2tp.status_code==200 and sstp.status_code==200
+    assert l2tp.json()["server_interface"]==sstp.json()["server_interface"]=="10.254.253.1/24"
+    assert l2tp.json()["client_pool"]==sstp.json()["client_pool"]=="10.254.253.0/24"

@@ -77,6 +77,15 @@ else
   exit 1
 fi
 
+# Install ACCEL-PPP and strongSwan for the L2TPv2/SSTP server components.
+# The installer builds the daemon but deliberately does not configure/start VPN listeners.
+if [[ -x "$APP_DIR/ops/vpn/install-accel-ppp.sh" ]]; then
+  bash "$APP_DIR/ops/vpn/install-accel-ppp.sh"
+else
+  echo "ACCEL-PPP installer is missing from the checked-out release." >&2
+  exit 1
+fi
+
 "$APP_DIR/.venv/bin/pip" install --disable-pip-version-check -r "$APP_DIR/backend/requirements.txt"
 PYTHONPATH="$APP_DIR/backend" "$APP_DIR/.venv/bin/alembic" -c "$APP_DIR/alembic.ini" upgrade head
 nginx -t

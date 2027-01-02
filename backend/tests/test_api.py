@@ -581,3 +581,70 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     monitor = client.post("/api/vpn/clients", headers=headers, json=monitor_payload)
     assert monitor.status_code == 201
     assert monitor.json()["client_type"] == "monitor_only"
+
+
+
+def test_vpn_server_settings_are_saved_per_protocol_and_secrets_encrypted(monkeypatch):
+    from app.security import _password_hash
+    from cryptography.fernet import Fernet, InvalidToken
+    import app.main as api
+
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", _password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET", "ci-secret-key-with-at-least-32-characters-long")
+    fernet_key=Fernet.generate_key().decode()
+    monkeypatch.setenv("RADIUS_FERNET_KEY",fernet_key)
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+
+    defaults=client.get("/api/vpn/server-settings/wireguard",headers=headers)
+    assert defaults.status_code==200
+    assert defaults.json()["listen_port"]==51820
+    assert defaults.json()["service_state"]=="not_configured"
+
+    saved=client.put("/api/vpn/server-settings/wireguard",headers=headers,json={
+        "protocol":"wireguard","endpoint":"vpn.example.test","listen_port":51820,
+        "server_interface":"10.200.0.1/24","client_pool":"10.200.0.0/24",
+        "dns_servers":"1.1.1.1,8.8.8.8","mtu":1420
+    })
+    assert saved.status_code==200
+    assert len(saved.json()["public_key"])==44
+    assert saved.json()["service_state"]=="not_installed_or_unverified"
+    wg=api.SessionLocal().query(api.VPNServerSetting).filter_by(protocol="wireguard").one()
+    assert wg.encrypted_private_key
+    assert wg.encrypted_private_key != saved.json()["public_key"]
+    assert "private_key" not in saved.json()
+
+    l2tp=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
+        "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
+        "server_interface":"10.201.0.1/24","client_pool":"10.201.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"Long-IPsec-Secret-123!"
+    })
+    assert l2tp.status_code==200
+    secret=api.SessionLocal().query(api.VPNServerSetting).filter_by(protocol="l2tp").one().encrypted_secret
+    assert secret != "Long-IPsec-Secret-123!"
+    assert Fernet(fernet_key.encode()).decrypt(secret.encode()).decode()=="Long-IPsec-Secret-123!"
+
+    sstp=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
+        "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
+        "server_interface":"10.202.0.1/24","client_pool":"10.202.0.0/24",
+        "dns_servers":"9.9.9.9","mtu":1400,"domain":"vpn.example.test",
+        "certificate_path":"/etc/letsencrypt/live/vpn.example.test/fullchain.pem"
+    })
+    assert sstp.status_code==200
+    assert client.get("/api/vpn/server-settings/sstp",headers=headers).json()["domain"]=="vpn.example.test"
+
+    invalid=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
+        "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
+        "server_interface":"10.203.0.1/24","client_pool":"10.204.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"domain":"vpn.example.test",
+        "certificate_path":"/etc/ssl/cert.pem"
+    })
+    assert invalid.status_code==422
+    unsafe=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
+        "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
+        "server_interface":"10.202.0.1/24","client_pool":"10.202.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"domain":"vpn.example.test",
+        "certificate_path":"/tmp/../etc/passwd"
+    })
+    assert unsafe.status_code==422

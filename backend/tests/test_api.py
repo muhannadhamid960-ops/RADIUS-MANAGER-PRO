@@ -528,6 +528,14 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     from app.security import _password_hash
     from cryptography.fernet import Fernet
     import app.main as api
+    from sqlalchemy.pool import StaticPool
+    radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT UNIQUE, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    monkeypatch.setattr(api,"_vpn_radius_restart",lambda:True)
 
     monkeypatch.setenv("ADMIN_USERNAME", "admin")
     monkeypatch.setenv("ADMIN_PASSWORD_HASH", _password_hash.hash("Test-Admin-Password-123!"))
@@ -545,10 +553,17 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     })
     assert router.status_code == 201
 
+    l2tp_settings=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
+        "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
+        "server_interface":"10.201.0.1/24","client_pool":"10.201.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"Long-IPsec-Secret-123!"
+    })
+    assert l2tp_settings.status_code==200
+
     payload = {
         "router_id": router.json()["id"], "name": "Branch L2TP",
         "protocol": "l2tp", "client_type": "managed_nas",
-        "tunnel_ip": "10.252.0.10", "endpoint": "vpn.example.test",
+        "tunnel_ip": "10.201.0.10", "endpoint": "vpn.example.test",
         "endpoint_port": 1701, "username": "branch-l2tp",
         "password": "Long-VPN-Password-123!",
         "ipsec_secret": "Long-IPsec-Secret-123!"
@@ -558,7 +573,7 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     assert created.json()["client_type"] == "managed_nas"
     listed = client.get("/api/vpn/clients?protocol=l2tp", headers=headers)
     assert listed.status_code == 200
-    assert listed.json()[0]["tunnel_ip"] == "10.252.0.10"
+    assert listed.json()[0]["tunnel_ip"] == "10.201.0.10"
     assert "encrypted_credentials" not in listed.text
 
     script = client.get(
@@ -568,13 +583,28 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     assert script.status_code == 200
     assert "l2tp-client" in script.json()["routeros_script"]
     assert "Long-VPN-Password-123!" in script.json()["routeros_script"]
+    assert "radius add address=" in script.json()["routeros_script"]
+    assert script.json()["radius_enabled"] is True
+    with radius_test_engine.connect() as conn:
+        assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck WHERE username='branch-l2tp'")).scalar()==1
+        assert conn.execute(api.text("SELECT value FROM radreply WHERE username='branch-l2tp' AND attribute='Framed-IP-Address'")).scalar()=="10.201.0.10"
+        assert conn.execute(api.text("SELECT COUNT(*) FROM nas WHERE nasname='10.201.0.10'")).scalar()==1
 
     duplicate = client.post("/api/vpn/clients", headers=headers, json=payload)
     assert duplicate.status_code == 409
 
+    sstp_settings=client.put("/api/vpn/server-settings/sstp",headers=headers,json={
+        "protocol":"sstp","endpoint":"vpn.example.test","listen_port":443,
+        "server_interface":"10.202.0.1/24","client_pool":"10.202.0.0/24",
+        "dns_servers":"9.9.9.9","mtu":1400,"domain":"vpn.example.test",
+        "certificate_path":"/etc/letsencrypt/live/vpn.example.test/fullchain.pem",
+        "certificate_key_path":"/etc/letsencrypt/live/vpn.example.test/privkey.pem"
+    })
+    assert sstp_settings.status_code==200
+
     monitor_payload = {
         **payload, "name": "Monitor SSTP", "protocol": "sstp",
-        "client_type": "monitor_only", "tunnel_ip": "10.253.0.10",
+        "client_type": "monitor_only", "tunnel_ip": "10.202.0.10",
         "endpoint_port": 443, "username": "monitor-sstp",
         "password": "Long-SSTP-Password-123!", "ipsec_secret": ""
     }

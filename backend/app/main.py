@@ -1205,6 +1205,19 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
                           "ssl-keyfile="+settings.certificate_key_path,
                           "host-name="+settings.domain])
         config="\n".join(lines)+"\n"
+    if protocol=="l2tp" and action in {"start","restart"}:
+        try:
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as check:
+                check.settimeout(10)
+                check.connect("/run/rmp-vpn-accel-ppp.sock")
+                check.sendall((json.dumps({"action":"ipsec-status"})+"\n").encode("utf-8"))
+                raw=check.recv(8192)
+            ipsec_result=json.loads(raw.split(b"\n",1)[0].decode("utf-8"))
+            if not ipsec_result.get("success") or ipsec_result.get("output","").strip()!="active":
+                raise HTTPException(409,"يجب تطبيق إعدادات IPsec وتشغيل strongSwan قبل تشغيل خادم L2TP.")
+        except HTTPException: raise
+        except (OSError,ValueError,json.JSONDecodeError):
+            raise HTTPException(503,"تعذر التحقق من حالة strongSwan قبل تشغيل L2TP")
     request_data={"action":action}
     if action=="apply":
         request_data["config"]=config

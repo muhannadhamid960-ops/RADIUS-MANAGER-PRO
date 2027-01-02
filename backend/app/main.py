@@ -858,7 +858,7 @@ def _router_credentials(router:MikrotikRouter):
 @app.get("/api/routers")
 def list_routers(db:Session=Depends(db_session)):
     rows=db.query(MikrotikRouter).order_by(MikrotikRouter.id.desc()).limit(100).all()
-    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active} for r in rows]
+    return [{"id":r.id,"name":r.name,"address":r.address,"port":r.port,"username":r.username,"active":r.active,"vpn_protocol":r.vpn_protocol,"vpn_ip":r.vpn_ip,"remote_api_port":r.remote_api_port,"remote_winbox_port":r.remote_winbox_port,"connection_status":r.connection_status,"last_seen_at":r.last_seen_at} for r in rows]
 
 @app.post("/api/routers",status_code=201)
 def create_router(payload:RouterIn,db:Session=Depends(db_session)):
@@ -2507,7 +2507,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                 f"/interface sstp-client add name={q(iface)} connect-to={q(endpoint)} port={settings.listen_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no")
         script+=("\n/ip service set api address=10.99.0.1/32 disabled=no"
                  "\n/ip service set winbox address=10.99.0.1/32 disabled=no"
-                 "\n/ip firewall filter add chain=input src-address=10.99.0.1 protocol=tcp dst-port=8728,8291 action=accept comment=RMP-VPN-MGMT"
+                 "\n/ip firewall filter add chain=input src-address="+server_ip+" protocol=tcp dst-port=8728,8291 action=accept comment=RMP-VPN-MGMT"
                  "\n/ip firewall filter add chain=input protocol=tcp dst-port=8728,8291 action=drop comment=RMP-DENY-WAN-MGMT")
         if payload.client_type=="managed_nas":
             script+=("\n/radius remove [find comment="+q("RADIUS MANAGER PRO VPN "+str(vpn_client.id))+"]"

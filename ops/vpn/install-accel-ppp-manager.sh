@@ -15,7 +15,7 @@ install -d -o root -g root -m 0750 /usr/local/libexec
 install -o root -g root -m 0750 "$(dirname "$0")/accel-ppp-control-server.py" /usr/local/libexec/rmp-vpn-accel-ppp-control-server.py
 install -d -o root -g root -m 0755 /var/log/accel-ppp /var/lib/accel-ppp
 
-cat > /etc/systemd/system/rmp-accel-ppp.service <<'UNIT'
+cat > /etc/systemd/system/rmp-accel-ppp-daemon.service <<'UNIT'
 [Unit]
 Description=RADIUS MANAGER PRO ACCEL-PPP VPN Server
 After=network-online.target freeradius.service
@@ -34,7 +34,7 @@ ProtectHome=true
 ProtectSystem=full
 ReadWritePaths=/run /var/log/accel-ppp /var/lib/accel-ppp
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 LimitNOFILE=65536
 
 [Install]

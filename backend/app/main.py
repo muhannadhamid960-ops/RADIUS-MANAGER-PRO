@@ -2628,6 +2628,9 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         db.commit()
         db_committed=True
         db.refresh(vpn_client)
+        # FreeRADIUS SQL NAS clients are loaded at daemon startup. Reload only
+        # when this provisioning operation adds a Managed NAS entry.
+        radius_ready=_vpn_radius_restart() if payload.client_type=="managed_nas" else True
         server_peer_status="pending"
         server_apply_message="لم يتم تطبيق إعداد الخادم تلقائياً؛ استخدم زر تطبيق إعدادات البروتوكول."
         try:
@@ -2683,7 +2686,9 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         return {"router_id":router.id,"vpn_client_id":vpn_client.id,"protocol":payload.protocol,
             "vpn_ip":vpn_ip,"remote_api_port":api_port,"remote_winbox_port":winbox_port,
             "connection_status":"pending","routeros_script":script,"one_line_command":script.replace("\n",";"),
-            "server_peer_status":server_peer_status,"message":"تم إنشاء بيانات الربط وتوليد الأمر. "+server_apply_message+" نفّذ الأمر على MikroTik بعد التأكد من حالة الخادم."}
+            "server_peer_status":server_peer_status,"radius_ready":radius_ready,
+            "message":"تم إنشاء بيانات الربط وتوليد الأمر. "+server_apply_message+" نفّذ الأمر على MikroTik بعد التأكد من حالة الخادم."+
+                (" إذا كانت إضافة Managed NAS، "+(radius_ready?"تمت إعادة تشغيل FreeRADIUS لتحميل العميل.":"تعذرت إعادة تشغيل FreeRADIUS؛ أعد تشغيله يدوياً لتحميل NAS الجديد." ):"")}
     except HTTPException:
         if db_committed:
             raise

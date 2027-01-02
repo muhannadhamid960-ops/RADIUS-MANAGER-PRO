@@ -539,6 +539,12 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
         conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
         conn.execute(api.text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
         conn.execute(api.text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT UNIQUE, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
+        conn.execute(api.text("""CREATE TABLE radacct (
+            radacctid INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, nasipaddress TEXT,
+            framedipaddress TEXT, acctstarttime DATETIME, acctupdatetime DATETIME,
+            acctstoptime DATETIME, acctsessiontime INTEGER, acctinputoctets BIGINT,
+            acctoutputoctets BIGINT, acctinputgigawords INTEGER, acctoutputgigawords INTEGER
+        )"""))
     monkeypatch.setattr(api,"radius_engine",radius_test_engine)
     monkeypatch.setattr(api,"_vpn_radius_restart",lambda:True)
 
@@ -591,6 +597,29 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     assert "radius add address=" in script.json()["routeros_script"]
     assert "/radius incoming set accept=yes port=3799" in script.json()["routeros_script"]
     assert script.json()["radius_enabled"] is True
+
+    subscriber_db=api.SessionLocal()
+    try:
+        subscriber_db.add(api.Subscriber(username="vpn-live-subscriber",full_name="VPN Live Subscriber",phone="07700000000",active=True))
+        subscriber_db.commit()
+    finally:
+        subscriber_db.close()
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("""INSERT INTO radacct
+            (username,nasipaddress,framedipaddress,acctstarttime,acctupdatetime,acctstoptime,
+             acctsessiontime,acctinputoctets,acctoutputoctets,acctinputgigawords,acctoutputgigawords)
+            VALUES (:username,:nas,:framed,:started,:updated,NULL,120,123,456,1,2)"""),{
+                "username":"vpn-live-subscriber","nas":"10.201.0.10","framed":"100.64.0.20",
+                "started":api.datetime.now(api.timezone.utc),"updated":api.datetime.now(api.timezone.utc)
+            })
+    live=client.get("/api/vpn/clients/live-status?protocol=l2tp",headers=headers)
+    assert live.status_code==200
+    live_client=next(item for item in live.json()["items"] if item["id"]==created.json()["id"])
+    assert live_client["tunnel_state"]=="online"
+    assert live_client["active_sessions"]==1
+    assert live_client["rx_bytes"]==(1<<32)+123
+    assert live_client["tx_bytes"]==(2<<32)+456
+    assert live_client["sessions"][0]["full_name"]=="VPN Live Subscriber"
     with radius_test_engine.connect() as conn:
         assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck WHERE username='branch-l2tp'")).scalar()==1
         assert conn.execute(api.text("SELECT value FROM radreply WHERE username='branch-l2tp' AND attribute='Framed-IP-Address'")).scalar()=="10.201.0.10"

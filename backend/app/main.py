@@ -1353,6 +1353,16 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
     router_id=item.router_id
     client_protocol=item.protocol
     router_record=db.get(MikrotikRouter,router_id)
+    radius_required=item.protocol in {"l2tp","sstp"} or item.client_type=="managed_nas"
+    credentials={}
+    if radius_required:
+        key=os.getenv("RADIUS_FERNET_KEY","")
+        if not key or radius_engine is None:
+            raise HTTPException(503,"تعذر الوصول إلى بيانات FreeRADIUS لإزالة العميل بأمان")
+        try:
+            credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
+        except (InvalidToken,ValueError,json.JSONDecodeError):
+            raise HTTPException(503,"تعذر فك تشفير بيانات العميل؛ لم يتم حذف سجلات RADIUS")
     if router_record is not None and router_record.remote_forward_active:
         server_settings=db.query(VPNServerSetting).filter_by(protocol=router_record.vpn_protocol).first()
         if server_settings is None:
@@ -1364,16 +1374,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
             raise HTTPException(503,"تعذر إزالة قواعد تحويل المنافذ؛ لم يتم حذف عميل VPN لتجنب ترك قواعد يتيمة") from exc
         router_record.remote_forward_active=False
         db.commit()
-    radius_required=item.protocol in {"l2tp","sstp"} or item.client_type=="managed_nas"
-    credentials={}
     if radius_required:
-        key=os.getenv("RADIUS_FERNET_KEY","")
-        if not key or radius_engine is None:
-            raise HTTPException(503,"تعذر الوصول إلى بيانات FreeRADIUS لإزالة العميل بأمان")
-        try:
-            credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
-        except (InvalidToken,ValueError,json.JSONDecodeError):
-            raise HTTPException(503,"تعذر فك تشفير بيانات العميل؛ لم يتم حذف سجلات RADIUS")
         try:
             with radius_engine.begin() as conn:
                 if item.protocol in {"l2tp","sstp"}:
@@ -2670,6 +2671,12 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
             raise HTTPException(409,"لا يمكن تفعيل الوصول البعيد قبل نجاح فحص منفذ API عبر نفق VPN")
         if not settings.endpoint:
             raise HTTPException(409,"عنوان الخادم العام غير محفوظ")
+        try:
+            public_ip=ipaddress.ip_address(settings.endpoint)
+            if public_ip.version!=4:
+                raise HTTPException(409,"مدير تحويل المنافذ الحالي يدعم عنوان الخادم العام IPv4 فقط")
+        except ValueError:
+            pass
         result=_remote_port_forward_control("activate",router,server_ip)
         router.remote_forward_active=True
         action_name="router.remote_port_forward_activated"

@@ -1266,7 +1266,7 @@ def l2tp_ipsec_action(payload:dict,request:Request,db:Session=Depends(db_session
             shared_secret=Fernet(key.encode()).decrypt(settings.encrypted_secret.encode()).decode("utf-8")
         except (InvalidToken,UnicodeDecodeError):
             raise HTTPException(503,"تعذر فك تشفير مفتاح IPsec")
-        if len(shared_secret)<16 or any(ch in shared_secret for ch in "\n\r\\\""):
+        if not re.fullmatch(r"[A-Za-z0-9._!@#$%^&*()+,=-]{16,128}",shared_secret):
             raise HTTPException(422,"مفتاح IPsec يحتوي محارف غير مسموحة؛ استخدم 16 محرفاً أو أكثر دون أسطر أو اقتباس")
         ipsec_config="\n".join([
             "config setup",

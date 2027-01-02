@@ -62,7 +62,7 @@ if [[ -z "${RMP_ACCEL_RADIUS_SECRET:-}" ]]; then
     RMP_ACCEL_RADIUS_SECRET="$(openssl rand -hex 32)"
     mysql "$RADIUS_DB_NAME" -e "INSERT INTO nas (nasname,shortname,type,secret,description) VALUES ('127.0.0.1','rmp-accel-ppp','other','$RMP_ACCEL_RADIUS_SECRET','RADIUS Manager Pro ACCEL-PPP')"
   fi
-  printf 'RMP_ACCEL_RADIUS_SECRET=%s\\n' "$RMP_ACCEL_RADIUS_SECRET" >> "$ENV_FILE"
+  printf 'RMP_ACCEL_RADIUS_SECRET=%s\n' "$RMP_ACCEL_RADIUS_SECRET" >> "$ENV_FILE"
 elif [[ ! "$RMP_ACCEL_RADIUS_SECRET" =~ ^[A-Za-z0-9._-]{16,128}$ || "$RMP_ACCEL_RADIUS_SECRET" == "testing123" ]]; then
   echo "RMP_ACCEL_RADIUS_SECRET يجب أن يكون سراً قوياً من 16 إلى 128 محرفاً آمن الترميز." >&2
   exit 1

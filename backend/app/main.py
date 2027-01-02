@@ -7,6 +7,7 @@ import ipaddress
 import asyncio
 import shutil
 import re
+import json
 import tempfile
 import subprocess
 from urllib.parse import quote
@@ -103,6 +104,21 @@ class MikrotikRouter(Base):
     username:Mapped[str]=mapped_column(String(64))
     encrypted_password:Mapped[str]=mapped_column(String(1024))
     active:Mapped[bool]=mapped_column(Boolean,default=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class VPNProfile(Base):
+    __tablename__="vpn_profiles"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    router_id:Mapped[int]=mapped_column(ForeignKey("mikrotik_routers.id"),index=True)
+    name:Mapped[str]=mapped_column(String(120))
+    protocol:Mapped[str]=mapped_column(String(20),index=True)
+    endpoint:Mapped[str]=mapped_column(String(255))
+    endpoint_port:Mapped[int]=mapped_column(Integer)
+    interface_address:Mapped[str]=mapped_column(String(64),default="")
+    allowed_addresses:Mapped[str]=mapped_column(String(255),default="")
+    server_public_key:Mapped[str]=mapped_column(String(128),default="")
+    encrypted_credentials:Mapped[str]=mapped_column(String(4096))
+    status:Mapped[str]=mapped_column(String(20),default="draft",index=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class SubscriberCredential(Base):
@@ -259,6 +275,19 @@ class RouterIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
     password:str=Field(min_length=8,max_length=128)
 
+class VPNProfileIn(BaseModel):
+    router_id:int=Field(gt=0)
+    name:str=Field(min_length=2,max_length=120)
+    protocol:str=Field(pattern="^(wireguard|l2tp|sstp)$")
+    endpoint:str=Field(min_length=3,max_length=255)
+    endpoint_port:int=Field(default=51820,ge=1,le=65535)
+    interface_address:str=Field(default="",max_length=64)
+    allowed_addresses:str=Field(default="0.0.0.0/0",max_length=255)
+    server_public_key:str=Field(default="",max_length=128)
+    username:str=Field(default="",max_length=64)
+    password:str=Field(default="",max_length=128)
+    ipsec_secret:str=Field(default="",max_length=128)
+
 class NASIn(BaseModel):
     ip_address:str=Field(min_length=3,max_length=45)
     shortname:str=Field(min_length=2,max_length=32)
@@ -375,7 +404,7 @@ async def protect_api(request:Request,call_next):
                 return JSONResponse(status_code=403,content={"detail":"هذه العملية متاحة للمدير فقط"})
             if request.method not in {"GET","HEAD","OPTIONS"}:
                 allowed={
-                    "network":("/api/routers","/api/nas","/api/radius","/api/notifications"),
+                    "network":("/api/routers","/api/nas","/api/radius","/api/vpn","/api/notifications"),
                     "finance":("/api/invoices","/api/subscriptions","/api/expenses","/api/receipts","/api/cashbox","/api/notifications"),
                     "support":("/api/subscribers","/api/subscriptions","/api/notifications","/api/portal/renewal-requests"),
                     "viewer":("/api/notifications",),
@@ -797,6 +826,69 @@ async def router_disconnect_ppp(router_id:int,session_id:str,db:Session=Depends(
         return {"disconnected":True,"session_id":session_id}
     except httpx.HTTPError:
         raise HTTPException(502,"تعذر فصل جلسة PPP من الراوتر")
+
+@app.get("/api/vpn/profiles")
+def list_vpn_profiles(db:Session=Depends(db_session)):
+    rows=db.query(VPNProfile).order_by(VPNProfile.id.desc()).limit(200).all()
+    result=[]
+    for x in rows:
+        router=db.get(MikrotikRouter,x.router_id)
+        result.append({"id":x.id,"router_id":x.router_id,"router_name":router.name if router else "","name":x.name,"protocol":x.protocol,"endpoint":x.endpoint,"endpoint_port":x.endpoint_port,"interface_address":x.interface_address,"allowed_addresses":x.allowed_addresses,"status":x.status,"created_at":x.created_at.isoformat()})
+    return result
+
+@app.post("/api/vpn/profiles",status_code=201)
+def create_vpn_profile(payload:VPNProfileIn,request:Request,db:Session=Depends(db_session)):
+    router=db.get(MikrotikRouter,payload.router_id)
+    if router is None: raise HTTPException(404,"جهاز MikroTik المحدد غير موجود")
+    if payload.protocol=="wireguard" and not payload.server_public_key.strip():
+        raise HTTPException(422,"مفتاح WireGuard العام للخادم مطلوب")
+    if payload.protocol in {"l2tp","sstp"} and (not payload.username.strip() or len(payload.password)<8):
+        raise HTTPException(422,"اسم المستخدم وكلمة المرور مطلوبان لبروتوكول VPN المحدد")
+    if payload.protocol=="l2tp" and len(payload.ipsec_secret)<8:
+        raise HTTPException(422,"مفتاح IPsec يجب ألا يقل عن 8 أحرف")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    credentials={"username":payload.username,"password":payload.password,"ipsec_secret":payload.ipsec_secret}
+    encrypted=Fernet(key.encode()).encrypt(json.dumps(credentials).encode()).decode()
+    item=VPNProfile(router_id=router.id,name=payload.name.strip(),protocol=payload.protocol,endpoint=payload.endpoint.strip(),endpoint_port=payload.endpoint_port,interface_address=payload.interface_address.strip(),allowed_addresses=payload.allowed_addresses.strip(),server_public_key=payload.server_public_key.strip(),encrypted_credentials=encrypted,status="draft")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    db.add(item);db.flush()
+    db.add(AuditEvent(actor=actor,action="vpn.profile_created",target=item.name,details=f"router={router.name};protocol={item.protocol}"))
+    db.commit();db.refresh(item)
+    return {"id":item.id,"name":item.name,"protocol":item.protocol,"status":item.status,"message":"تم حفظ ملف الاتصال مشفراً. لم يتم إنشاء النفق أو تشغيله بعد."}
+
+@app.get("/api/vpn/profiles/{profile_id}/routeros-script")
+def vpn_routeros_script(profile_id:int,db:Session=Depends(db_session)):
+    item=db.get(VPNProfile,profile_id)
+    if item is None: raise HTTPException(404,"ملف VPN غير موجود")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key: raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    try:
+        credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
+    except (InvalidToken,ValueError,json.JSONDecodeError):
+        raise HTTPException(503,"تعذر فك تشفير بيانات VPN")
+    def q(value):
+        return '"' + str(value).replace("\\","\\\\").replace('"','\\"') + '"'
+    iface="rmp-"+item.protocol+"-"+str(item.id)
+    if item.protocol=="wireguard":
+        if not item.interface_address:
+            raise HTTPException(422,"أدخل عنوان IP للواجهة مثل 10.200.0.2/24 قبل توليد الأوامر")
+        script=f"/interface wireguard add name={q(iface)} comment={q('RADIUS Manager Pro VPN')}\n/interface wireguard peers add interface={q(iface)} public-key={q(item.server_public_key)} endpoint-address={q(item.endpoint)} endpoint-port={item.endpoint_port} allowed-address={q(item.allowed_addresses or '0.0.0.0/0')} persistent-keepalive=25\n/ip address add address={q(item.interface_address)} interface={q(iface)}\n/interface wireguard print detail where name={q(iface)}"
+    elif item.protocol=="l2tp":
+        script=f"/interface l2tp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} use-ipsec=yes ipsec-secret={q(credentials['ipsec_secret'])} profile=default-encryption add-default-route=no disabled=no"
+    else:
+        script=f"/interface sstp-client add name={q(iface)} connect-to={q(item.endpoint)} port={item.endpoint_port} user={q(credentials['username'])} password={q(credentials['password'])} profile=default-encryption add-default-route=no verify-server-certificate=yes disabled=no"
+    router=db.get(MikrotikRouter,item.router_id)
+    return {"profile_id":item.id,"protocol":item.protocol,"router":router.name if router else "","script":script,"warning":"الأوامر لم تُنفذ تلقائياً. راجعها وتأكد من إعداد خادم VPN والجدار الناري والشهادات والمسارات قبل تنفيذها على الراوتر."}
+
+@app.delete("/api/vpn/profiles/{profile_id}")
+def delete_vpn_profile(profile_id:int,request:Request,db:Session=Depends(db_session)):
+    item=db.get(VPNProfile,profile_id)
+    if item is None: raise HTTPException(404,"ملف VPN غير موجود")
+    actor=decode_token(request.headers.get("authorization","")[7:])["sub"]
+    db.add(AuditEvent(actor=actor,action="vpn.profile_deleted",target=item.name,details=f"router_id={item.router_id};protocol={item.protocol}"))
+    db.delete(item);db.commit()
+    return {"success":True}
 
 @app.get("/api/nas")
 def list_nas():

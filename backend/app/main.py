@@ -1049,6 +1049,62 @@ def _vpn_server_public(item:VPNServerSetting):
             "certificate_path":item.certificate_path,"public_key":item.public_key,
             "service_state":"not_installed_or_unverified","updated_at":item.updated_at.isoformat() if item.updated_at else None}
 
+@app.post("/api/vpn/server-actions/wireguard")
+def wireguard_server_action(payload:dict,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    action=payload.get("action") if isinstance(payload,dict) else None
+    if action not in {"status","start","stop","restart","apply"}:
+        raise HTTPException(422,"إجراء WireGuard غير مسموح")
+    helper="/usr/local/sbin/rmp-vpn-wireguard"
+    command=["sudo","-n",helper,action]
+    config_input=None
+    if action=="apply":
+        settings=db.query(VPNServerSetting).filter_by(protocol="wireguard").first()
+        if settings is None or not settings.encrypted_private_key:
+            raise HTTPException(409,"احفظ إعدادات خادم WireGuard أولاً")
+        key=os.getenv("RADIUS_FERNET_KEY","")
+        if not key:
+            raise HTTPException(503,"مفتاح تشفير إعدادات VPN غير مهيأ")
+        try:
+            raw=Fernet(key.encode()).decrypt(settings.encrypted_private_key.encode())
+            private_key=base64.b64decode(raw,validate=True).decode("ascii")
+        except (InvalidToken,ValueError):
+            raise HTTPException(503,"تعذر فك تشفير مفتاح WireGuard؛ تحقق من RADIUS_FERNET_KEY")
+        lines=["[Interface]","Address = "+settings.server_interface,
+               "ListenPort = "+str(settings.listen_port),"PrivateKey = "+private_key,
+               "MTU = "+str(settings.mtu)]
+        clients=db.query(VPNClient).filter_by(protocol="wireguard").order_by(VPNClient.id.asc()).all()
+        for client in clients:
+            if not client.client_public_key:
+                continue
+            try:
+                address=ipaddress.ip_address(client.tunnel_ip)
+                validate_public=base64.b64decode(client.client_public_key,validate=True)
+                if address.version!=4 or len(validate_public)!=32:
+                    continue
+            except (ValueError,TypeError):
+                continue
+            lines.extend(["","[Peer]","# Managed client "+str(client.id),
+                          "PublicKey = "+client.client_public_key,
+                          "AllowedIPs = "+str(address)+"/32"])
+        config_input="\\n".join(lines)+"\\n"
+    try:
+        result=subprocess.run(command,input=config_input,text=True,capture_output=True,timeout=90,
+                              check=False,env={**os.environ,"PATH":"/usr/sbin:/usr/bin:/sbin:/bin"})
+    except (FileNotFoundError,subprocess.TimeoutExpired):
+        raise HTTPException(503,"مدير WireGuard غير مثبت أو لم يستجب؛ شغّل مثبت مدير VPN أولاً")
+    if result.returncode!=0:
+        # Do not return helper stderr: it may contain local paths or configuration diagnostics.
+        raise HTTPException(503,"تعذر تنفيذ إجراء WireGuard. تحقق من تثبيت المدير وحالة الخدمة وسجلات النظام.")
+    if action=="status":
+        state=(result.stdout or "").strip()
+        return {"action":"status","service_state":state if state in {"active","inactive","failed","activating","deactivating"} else "unknown"}
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.wireguard."+action,
+                      target="wg0",details="WireGuard service action requested"))
+    db.commit()
+    return {"action":action,"success":True,
+            "message":"تم إرسال إعداد WireGuard إلى المدير الآمن؛ تحقق من الحالة قبل اعتبار النفق متصلاً."}
+
 @app.get("/api/vpn/server-config/wireguard")
 def preview_wireguard_server_config(request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)

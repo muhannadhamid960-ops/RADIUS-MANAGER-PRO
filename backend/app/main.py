@@ -859,7 +859,10 @@ def create_vpn_profile(payload:VPNProfileIn,request:Request,db:Session=Depends(d
     return {"id":item.id,"name":item.name,"protocol":item.protocol,"status":item.status,"message":"تم حفظ ملف الاتصال مشفراً. لم يتم إنشاء النفق أو تشغيله بعد."}
 
 @app.get("/api/vpn/profiles/{profile_id}/routeros-script")
-def vpn_routeros_script(profile_id:int,db:Session=Depends(db_session)):
+def vpn_routeros_script(profile_id:int,request:Request,db:Session=Depends(db_session)):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network"}:
+        raise HTTPException(403,"توليد إعدادات العملاء متاح للمدير وفريق الشبكة فقط")
     item=db.get(VPNProfile,profile_id)
     if item is None: raise HTTPException(404,"ملف VPN غير موجود")
     key=os.getenv("RADIUS_FERNET_KEY","")
@@ -932,7 +935,7 @@ def vpn_server_config(profile_id:int,request:Request,db:Session=Depends(db_sessi
             "PublicKey = <MIKROTIK_CLIENT_PUBLIC_KEY>\n"
             f"AllowedIPs = {client_iface.ip}/32\n"
         )
-        notes.append("بعد إنشاء واجهة WireGuard على MikroTik انسخ مفتاحها العام إلى MIKROTIK_CLIENT_PUBLIC_KEY ثم فعّل wg-quick على الخادم.")
+        notes.append(f"بعد إنشاء واجهة WireGuard على MikroTik انسخ مفتاحها العام إلى MIKROTIK_CLIENT_PUBLIC_KEY. افتح UDP/{item.endpoint_port} في الجدار الناري ثم فعّل wg-quick@wg0.")
     elif item.protocol=="l2tp":
         if not credentials.get("username") or not credentials.get("password") or not credentials.get("ipsec_secret"):
             raise HTTPException(422,"بيانات L2TP/IPsec غير مكتملة")
@@ -941,7 +944,7 @@ def vpn_server_config(profile_id:int,request:Request,db:Session=Depends(db_sessi
             "conn rmp-l2tp\n    keyexchange=ikev1\n    authby=secret\n"
             "    type=transport\n    auto=add\n    rekey=no\n"
             "    keyingtries=%forever\n    left=%any\n    leftprotoport=17/1701\n"
-            f"    right={item.endpoint}\n    rightprotoport=17/%any\n"
+            f"    leftid=@{item.endpoint}\n    right=%any\n    rightprotoport=17/%any\n"
             "    ike=aes256-sha256-modp2048!\n    esp=aes256-sha256!\n"
         )
         files["/etc/ipsec.secrets"]=f": PSK \"{credentials['ipsec_secret']}\"\n"

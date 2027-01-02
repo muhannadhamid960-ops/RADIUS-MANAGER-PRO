@@ -8,7 +8,7 @@ import subprocess
 SOCKET_FD = 3
 HELPER = "/usr/local/sbin/rmp-vpn-accel-ppp"
 MAX_REQUEST = 131072
-ACTIONS = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart"}
+ACTIONS = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
 
 
 def send(conn, data):

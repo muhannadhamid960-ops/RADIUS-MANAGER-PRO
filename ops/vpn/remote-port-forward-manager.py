@@ -9,8 +9,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-VPN_NET = ipaddress.ip_network("10.99.0.0/16")
-GATEWAY = ipaddress.ip_address("10.99.0.1")
 STATE = Path("/var/lib/rmp-remote-port-forward/active.json")
 
 
@@ -27,17 +25,21 @@ def run(args):
 
 
 def validate(data):
-    if not isinstance(data, dict) or set(data) not in ({"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr"}, {"router_id", "vpn_ip", "server_ip", "api_port", "winbox_port", "source_cidr", "winbox_enabled"}):
+    expected = {"router_id", "vpn_ip", "server_ip", "server_network", "api_port", "winbox_port", "source_cidr"}
+    if not isinstance(data, dict) or set(data) not in (expected, expected | {"winbox_enabled"}):
         raise ValueError("Invalid port-forward request fields")
     rid = data["router_id"]
     if not isinstance(rid, int) or isinstance(rid, bool) or not 1 <= rid <= 2147483647:
         raise ValueError("Invalid router id")
-    if not all(isinstance(data.get(field), str) for field in ("vpn_ip", "server_ip", "source_cidr")):
-        raise ValueError("VPN, gateway, and source addresses must be strings")
+    if not all(isinstance(data.get(field), str) for field in ("vpn_ip", "server_ip", "server_network", "source_cidr")):
+        raise ValueError("VPN, gateway, network, and source addresses must be strings")
     peer = ipaddress.ip_address(data["vpn_ip"])
     gateway = ipaddress.ip_address(data["server_ip"])
-    if peer.version != 4 or peer not in VPN_NET or peer == GATEWAY or gateway != GATEWAY:
-        raise ValueError("VPN peer or gateway address is outside the managed VPN network")
+    network = ipaddress.ip_network(data["server_network"], strict=False)
+    if (peer.version != 4 or gateway.version != 4 or network.version != 4
+            or not network.is_private or network.prefixlen > 30
+            or peer not in network or gateway not in network or peer == gateway):
+        raise ValueError("VPN peer and gateway must be distinct IPv4 addresses inside the configured private VPN network")
     api_port = data["api_port"]
     winbox_port = data["winbox_port"]
     if not isinstance(api_port, int) or isinstance(api_port, bool) or not 20000 <= api_port <= 30000:

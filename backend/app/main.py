@@ -850,7 +850,8 @@ def create_router(payload:RouterIn,db:Session=Depends(db_session)):
     return {"id":record.id,"name":record.name,"address":record.address,"port":record.port,"active":record.active}
 
 @app.post("/api/routers/{router_id}/probe")
-async def probe_router(router_id:int,db:Session=Depends(db_session)):
+async def probe_router(router_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
     router=db.get(MikrotikRouter,router_id)
     if router is None: raise HTTPException(404,"الراوتر غير موجود")
     base,username,password=_router_credentials(router)

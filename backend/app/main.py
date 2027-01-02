@@ -1846,9 +1846,9 @@ def get_vpn_server_settings(protocol:str,request:Request,db:Session=Depends(db_s
         raise HTTPException(422,"بروتوكول VPN غير صالح")
     item=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
     if item is None:
-        defaults={"wireguard":(51820,"10.200.0.1/24","10.200.0.0/24",1420),
-                  "l2tp":(1701,"10.201.0.1/24","10.201.0.0/24",1400),
-                  "sstp":(443,"10.202.0.1/24","10.202.0.0/24",1400)}
+        defaults={"wireguard":(51820,"10.254.254.1/24","10.254.254.0/24",1420),
+                  "l2tp":(1701,"10.254.253.1/24","10.254.253.0/24",1400),
+                  "sstp":(443,"10.254.252.1/24","10.254.252.0/24",1400)}
         port,interface,pool,mtu=defaults[protocol]
         return {"protocol":protocol,"endpoint":"","listen_port":port,"server_interface":interface,
                 "client_pool":pool,"dns_servers":"1.1.1.1,8.8.8.8","mtu":mtu,"domain":"",
@@ -2556,13 +2556,13 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
                 conn.execute(text("DELETE FROM nas WHERE nasname=:ip AND description=:description"),
                     {"ip":vpn_ip,"description":"RMP VPN Client "+str(vpn_client.id if vpn_client else "")})
     try:
-        service=VpnProvisioningService(db,MikrotikRouter,key,VPNClient)
-        vpn_ip=service.allocate_ip()
         pool=ipaddress.ip_network(settings.client_pool,strict=False)
-        if ipaddress.ip_address(vpn_ip) not in pool:
-            raise HTTPException(409,"مجال العملاء في إعدادات الخادم لا يتضمن مجال التخصيص 10.99.0.0/16")
-        api_port,winbox_port=service.allocate_ports()
         server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
+        service=VpnProvisioningService(db,MikrotikRouter,key,VPNClient)
+        vpn_ip=service.allocate_ip(pool,server_ip)
+        if ipaddress.ip_address(vpn_ip) not in pool:
+            raise HTTPException(409,"مجال العملاء في إعدادات الخادم لا يتضمن عنوان التخصيص")
+        api_port,winbox_port=service.allocate_ports()
         endpoint=_validate_vpn_endpoint(settings.endpoint)
         if not endpoint:
             raise HTTPException(409,"احفظ عنوان IP العام أو اسم نطاق خادم VPN قبل تجهيز الراوتر")
@@ -2737,8 +2737,12 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
         server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
     except ValueError:
         raise HTTPException(409,"عنوان بوابة VPN المحفوظ غير صالح")
-    if server_ip!="10.99.0.1":
-        raise HTTPException(409,"تحويل المنافذ يتطلب بوابة VPN ثابتة 10.99.0.1")
+    try:
+        vpn_pool=ipaddress.ip_network(settings.client_pool,strict=False)
+        if ipaddress.ip_address(server_ip) not in vpn_pool or ipaddress.ip_address(router.vpn_ip) not in vpn_pool:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(409,"عنوان بوابة VPN وعنوان الراوتر يجب أن يكونا ضمن شبكة العملاء المحفوظة")
     was_active=router.remote_forward_active
     source_for_audit=router.remote_access_cidr
     if payload.action=="activate":

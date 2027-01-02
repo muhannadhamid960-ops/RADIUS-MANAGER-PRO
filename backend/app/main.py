@@ -1376,7 +1376,7 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
             raise HTTPException(503,"تعذر تحديد بوابة VPN لإزالة قواعد الوصول البعيد؛ لم يتم حذف العميل")
         try:
             forward_gateway=str(ipaddress.ip_interface(server_settings.server_interface).ip)
-            _remote_port_forward_control("deactivate",router_record,forward_gateway,router_record.remote_access_cidr)
+            _remote_port_forward_control("deactivate",router_record,forward_gateway,router_record.remote_access_cidr,router_record.remote_winbox_enabled)
         except Exception as exc:
             raise HTTPException(503,"تعذر إزالة قواعد تحويل المنافذ؛ لم يتم حذف عميل VPN لتجنب ترك قواعد يتيمة") from exc
         router_record.remote_forward_active=False
@@ -2780,7 +2780,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     except Exception as exc:
         db.rollback()
         try:
-            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,source_for_audit)
+            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,source_for_audit,router.remote_winbox_enabled)
         except Exception:
             raise HTTPException(503,"فشل حفظ حالة تحويل المنافذ وتعذر إعادة مزامنة قواعد الخادم؛ يلزم فحص قواعد NAT") from exc
         raise HTTPException(503,"تعذر حفظ حالة تحويل المنافذ؛ تمت إعادة قواعد الخادم إلى حالتها السابقة") from exc

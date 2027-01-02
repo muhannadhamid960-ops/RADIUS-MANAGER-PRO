@@ -352,6 +352,9 @@ class RemoteVPNProvisionIn(BaseModel):
     protocol:str=Field(pattern="^(wireguard|sstp)$")
     client_type:str=Field(default="managed_nas",pattern="^(managed_nas|monitor_only)$")
 
+class RemotePortForwardIn(BaseModel):
+    action:str=Field(pattern="^(activate|deactivate)$")
+
 
 class VPNProfileIn(BaseModel):
     router_id:int=Field(gt=0)
@@ -2600,6 +2603,72 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
     return {"router_id":router.id,"vpn_protocol":router.vpn_protocol,"vpn_ip":router.vpn_ip,
         "remote_api_port":router.remote_api_port,"remote_winbox_port":router.remote_winbox_port,
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
+
+
+def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str):
+    payload={"action":action,"router_id":router.id,"vpn_ip":router.vpn_ip,
+        "server_ip":server_ip,"api_port":router.remote_api_port,
+        "winbox_port":router.remote_winbox_port}
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+            control.settimeout(45)
+            control.connect("/run/rmp-remote-port-forward.sock")
+            control.sendall((json.dumps(payload)+"\\n").encode("utf-8"))
+            chunks=[]
+            while True:
+                part=control.recv(8192)
+                if not part:
+                    break
+                chunks.append(part)
+                if b"\\n" in part:
+                    break
+        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+    except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
+        raise HTTPException(503,"مدير تحويل المنافذ غير مثبت أو لم يستجب؛ لم يتم تغيير حالة الوصول البعيد")
+    if not result.get("success"):
+        message=result.get("error","تعذر تنفيذ قواعد تحويل المنافذ")
+        if "IPv4 forwarding is disabled" in message:
+            raise HTTPException(409,"تحويل IPv4 غير مفعّل على الخادم. راجع إعداد net.ipv4.ip_forward يدوياً قبل التفعيل.")
+        raise HTTPException(503,"تعذر تطبيق قواعد DNAT/SNAT: "+message)
+    return result
+
+
+@app.post("/api/routers/{router_id}/remote-vpn/port-forward")
+def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    router=db.get(MikrotikRouter,router_id)
+    if router is None or not router.vpn_ip or not router.remote_api_port or not router.remote_winbox_port:
+        raise HTTPException(409,"لا توجد بيانات VPN مكتملة لهذا الراوتر")
+    settings=db.query(VPNServerSetting).filter_by(protocol=router.vpn_protocol).first()
+    if settings is None:
+        raise HTTPException(409,"إعدادات خادم VPN غير موجودة")
+    try:
+        server_ip=str(ipaddress.ip_interface(settings.server_interface).ip)
+    except ValueError:
+        raise HTTPException(409,"عنوان بوابة VPN المحفوظ غير صالح")
+    if server_ip!="10.99.0.1":
+        raise HTTPException(409,"تحويل المنافذ يتطلب بوابة VPN ثابتة 10.99.0.1")
+    if payload.action=="activate":
+        if router.connection_status!="online":
+            raise HTTPException(409,"لا يمكن تفعيل الوصول البعيد قبل نجاح فحص منفذ API عبر نفق VPN")
+        if not settings.endpoint:
+            raise HTTPException(409,"عنوان الخادم العام غير محفوظ")
+        result=_remote_port_forward_control("activate",router,server_ip)
+        router.remote_forward_active=True
+        action_name="router.remote_port_forward_activated"
+    else:
+        if not router.remote_forward_active:
+            return {"success":True,"active":False,"message":"تحويل المنافذ غير مفعّل لهذا الراوتر"}
+        result=_remote_port_forward_control("deactivate",router,server_ip)
+        router.remote_forward_active=False
+        action_name="router.remote_port_forward_deactivated"
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action=action_name,target=router.name,
+        details=f"vpn_ip={router.vpn_ip};api_port={router.remote_api_port};winbox_port={router.remote_winbox_port}"))
+    db.commit()
+    return {"success":True,"active":router.remote_forward_active,
+        "remote_api_address":settings.endpoint+":"+str(router.remote_api_port),
+        "remote_winbox_address":settings.endpoint+":"+str(router.remote_winbox_port),
+        "manager":result,"message":"تم تحديث قواعد الوصول البعيد."}
 
 
 

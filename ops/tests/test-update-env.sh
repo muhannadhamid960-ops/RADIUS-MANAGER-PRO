@@ -5,6 +5,14 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# The production updater must preserve the working tree and only fast-forward main.
+if grep -Fq 'reset --hard' "$ROOT_DIR/ops/update.sh"; then
+  echo "Updater must not use destructive reset --hard" >&2
+  exit 1
+fi
+grep -Fq 'git -C "$APP_DIR" merge --ff-only origin/main' "$ROOT_DIR/ops/update.sh"
+grep -Fq 'CURRENT_BRANCH' "$ROOT_DIR/ops/update.sh"
+
 run_updater() {
   env RMP_APP_DIR="$TMP_DIR/app" \
     RMP_ENV_FILE="$TMP_DIR/production.env" \

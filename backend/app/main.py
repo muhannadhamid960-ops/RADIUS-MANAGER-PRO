@@ -932,6 +932,18 @@ def _vpn_operator(request:Request):
         raise HTTPException(403,"إدارة عملاء VPN متاحة للمدير وفريق الشبكة فقط")
     return claims
 
+def _vpn_radius_restart():
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
+            control.settimeout(30)
+            control.connect("/run/rmp-vpn-accel-ppp.sock")
+            control.sendall((json.dumps({"action":"radius-restart"})+"\n").encode("utf-8"))
+            raw=control.recv(8192)
+        result=json.loads(raw.split(b"\n",1)[0].decode("utf-8"))
+        return bool(result.get("success"))
+    except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
+        return False
+
 @app.get("/api/vpn/clients")
 def list_vpn_clients(request:Request,protocol:str|None=None,db:Session=Depends(db_session)):
     _vpn_operator(request)

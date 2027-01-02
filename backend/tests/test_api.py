@@ -787,6 +787,21 @@ def test_vpn_client_ping_endpoint(monkeypatch):
     assert live_item["rx_bytes"]==4096
     assert live_item["tx_bytes"]==2048
 
+def test_router_probe_requires_network_authorization(monkeypatch):
+    from app.security import _password_hash
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+
+    assert client.post("/api/routers/123/probe").status_code==401
+    login=client.post("/api/login",json={
+        "username":"admin","password":"Test-Admin-Password-123!"
+    })
+    assert login.status_code==200
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    assert client.post("/api/routers/999999/probe",headers=headers).status_code==404
+
+
 def test_router_ppp_session_management_requires_network_authorization(monkeypatch):
     from app.security import _password_hash
     monkeypatch.setenv("ADMIN_USERNAME","admin")

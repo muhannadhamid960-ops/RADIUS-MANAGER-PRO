@@ -1053,3 +1053,65 @@ def test_remote_router_sstp_provision_registers_radius_and_applies_server(monkey
     assert router_status.status_code==200
     assert router_status.json()["vpn_ip"] is None
     assert len(applied)==6
+
+
+def test_remote_router_l2tp_ipsec_provision_registers_radius_and_script(monkeypatch):
+    from app.security import _password_hash
+    from cryptography.fernet import Fernet
+    import app.main as api
+    from sqlalchemy.pool import StaticPool
+
+    radius_test_engine=api.create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(api.text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(api.text("CREATE TABLE nas (id INTEGER PRIMARY KEY AUTOINCREMENT, nasname TEXT UNIQUE, shortname TEXT, type TEXT, secret TEXT, description TEXT)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    ipsec_actions=[]
+    def fake_ipsec_action(payload,request,db):
+        ipsec_actions.append(payload)
+        return {"service_state":"active","success":True,"message":"IPsec ready"}
+    monkeypatch.setattr(api,"l2tp_ipsec_action",fake_ipsec_action)
+    accel_actions=[]
+    def fake_accel_action(payload,request,db):
+        accel_actions.append(payload)
+        if payload.get("action")=="status":
+            return {"service_state":"active"}
+        return {"success":True,"message":"ACCEL-PPP restarted"}
+    monkeypatch.setattr(api,"accel_ppp_server_action",fake_accel_action)
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    assert login.status_code==200
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    router=client.post("/api/routers",headers=headers,json={
+        "name":"Remote L2TP Router","address":"remote-l2tp-router.example.test",
+        "port":443,"username":"rmp-api","password":"Router-Secret-123!"
+    })
+    assert router.status_code==201
+    settings=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
+        "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
+        "server_interface":"10.254.253.1/24","client_pool":"10.254.253.0/24",
+        "dns_servers":"1.1.1.1","mtu":1400,"shared_secret":"Strong-IPsec-Secret-123!"
+    })
+    assert settings.status_code==200,settings.text
+    provision=client.post(f"/api/routers/{router.json()['id']}/remote-vpn/provision",
+        headers=headers,json={"protocol":"l2tp","client_type":"monitor_only"})
+    assert provision.status_code==201,provision.text
+    body=provision.json()
+    assert body["vpn_ip"].startswith("10.254.253.")
+    assert "l2tp-client" in body["routeros_script"]
+    assert "use-ipsec=yes" in body["routeros_script"]
+    assert "Strong-IPsec-Secret-123!" in body["routeros_script"]
+    assert ipsec_actions==[{"action":"apply"},{"action":"status"}]
+    assert accel_actions==[{"action":"apply","protocol":"l2tp"},{"action":"status","protocol":"l2tp"},{"action":"restart","protocol":"l2tp"}]
+    with radius_test_engine.connect() as conn:
+        checks=conn.execute(api.text("SELECT username,attribute,value FROM radcheck")).all()
+        replies=conn.execute(api.text("SELECT username,attribute,value FROM radreply")).all()
+    assert len(checks)==1 and checks[0][1]=="Cleartext-Password"
+    assert len(replies)==1 and replies[0][1]=="Framed-IP-Address"
+    assert replies[0][2]==body["vpn_ip"]
+    radius_test_engine.dispose()

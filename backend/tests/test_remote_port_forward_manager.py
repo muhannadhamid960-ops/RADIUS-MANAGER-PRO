@@ -14,6 +14,7 @@ def valid_request():
         "server_ip": "10.99.0.1",
         "api_port": 24567,
         "winbox_port": 34567,
+        "source_cidr": "8.8.8.8/32",
     }
 
 

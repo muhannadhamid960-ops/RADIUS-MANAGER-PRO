@@ -1168,7 +1168,7 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         if settings is None:
             raise HTTPException(409,"احفظ إعدادات خادم VPN أولاً")
         radius_secret=os.getenv("RMP_ACCEL_RADIUS_SECRET","")
-        if len(radius_secret)<16 or any(ch in radius_secret for ch in ",\\n\\r"):
+        if len(radius_secret)<16 or any(ch in radius_secret for ch in ",\n\r"):
             raise HTTPException(503,"اضبط RMP_ACCEL_RADIUS_SECRET بقيمة قوية لا تقل عن 16 حرفاً، وتأكد من تطابقها مع عميل FreeRADIUS المحلي.")
         network=ipaddress.ip_network(settings.client_pool,strict=False)
         interface=ipaddress.ip_interface(settings.server_interface)
@@ -1195,7 +1195,7 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
             lines.append("dns"+str(i)+"="+value)
         if protocol=="sstp":
             raise HTTPException(409,"إعداد SSTP يتطلب حالياً مسار ملف الشهادة ومسار المفتاح الخاص بشكل منفصل؛ لم يتم تشغيل خدمة بشهادة غير مكتملة.")
-        config="\\n".join(lines)+"\\n"
+        config="\n".join(lines)+"\n"
     request_data={"action":action}
     if action=="apply":
         request_data["config"]=config
@@ -1203,14 +1203,14 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as control:
             control.settimeout(100)
             control.connect("/run/rmp-vpn-accel-ppp.sock")
-            control.sendall((json.dumps(request_data)+"\\n").encode("utf-8"))
+            control.sendall((json.dumps(request_data)+"\n").encode("utf-8"))
             chunks=[]
             while True:
                 part=control.recv(8192)
                 if not part: break
                 chunks.append(part)
-                if b"\\n" in part: break
-        result=json.loads(b"".join(chunks).split(b"\\n",1)[0].decode("utf-8"))
+                if b"\n" in part: break
+        result=json.loads(b"".join(chunks).split(b"\n",1)[0].decode("utf-8"))
     except (FileNotFoundError,ConnectionRefusedError,TimeoutError,OSError,ValueError,json.JSONDecodeError):
         raise HTTPException(503,"مدير ACCEL-PPP غير مثبت أو مقبس التحكم غير متاح؛ نفّذ تحديث النظام أولاً")
     if not result.get("success"):

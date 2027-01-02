@@ -830,6 +830,38 @@ async def router_disconnect_ppp(router_id:int,session_id:str,db:Session=Depends(
     except httpx.HTTPError:
         raise HTTPException(502,"تعذر فصل جلسة PPP من الراوتر")
 
+@app.get("/api/vpn/server-endpoint")
+async def detect_vpn_server_endpoint(request:Request):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","network"}:
+        raise HTTPException(403,"اكتشاف عنوان خادم VPN متاح للمدير وفريق الشبكة فقط")
+    candidates=[]
+    async with httpx.AsyncClient(timeout=4.0,verify=True,follow_redirects=False) as client:
+        # Prefer the EC2 metadata service; IMDSv2 avoids relying on public-IP lookup sites.
+        try:
+            token_response=await client.put("http://169.254.169.254/latest/api/token",headers={"X-aws-ec2-metadata-token-ttl-seconds":"60"})
+            if token_response.is_success:
+                metadata=await client.get("http://169.254.169.254/latest/meta-data/public-ipv4",headers={"X-aws-ec2-metadata-token":token_response.text})
+                if metadata.is_success:
+                    candidates.append(metadata.text.strip())
+        except httpx.HTTPError:
+            pass
+        for url in ("https://api.ipify.org","https://checkip.amazonaws.com"):
+            if candidates: break
+            try:
+                response=await client.get(url)
+                if response.is_success: candidates.append(response.text.strip())
+            except httpx.HTTPError:
+                continue
+    for value in candidates:
+        try:
+            address=ipaddress.ip_address(value)
+            if isinstance(address,ipaddress.IPv4Address) and address.is_global:
+                return {"public_ip":str(address),"source":"aws-metadata" if "169.254" not in value else "external-lookup"}
+        except ValueError:
+            continue
+    raise HTTPException(503,"تعذر اكتشاف عنوان IPv4 عام. تحقق من اتصال الإنترنت أو اربط Elastic IP بخادم Ubuntu")
+
 @app.get("/api/vpn/profiles")
 def list_vpn_profiles(db:Session=Depends(db_session)):
     rows=db.query(VPNProfile).order_by(VPNProfile.id.desc()).limit(200).all()

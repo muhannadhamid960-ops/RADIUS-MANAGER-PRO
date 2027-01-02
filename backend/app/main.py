@@ -1881,6 +1881,18 @@ def save_vpn_server_settings(protocol:str,payload:VPNServerSettingIn,request:Req
     if not key:
         raise HTTPException(503,"مفتاح التشفير RADIUS_FERNET_KEY غير مهيأ")
     item=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
+    managed_routers=db.query(MikrotikRouter).filter_by(vpn_protocol=protocol).all()
+    for managed_router in managed_routers:
+        if managed_router.vpn_ip and ipaddress.ip_address(managed_router.vpn_ip) not in pool:
+            raise HTTPException(409,"مجال العملاء الجديد لا يتضمن عنوان VPN للراوتر "+managed_router.name)
+    if item:
+        try:
+            old_gateway=str(ipaddress.ip_interface(item.server_interface).ip)
+        except ValueError:
+            old_gateway=""
+        active_forward=any(router.remote_forward_active for router in managed_routers)
+        if active_forward and old_gateway!=str(interface.ip):
+            raise HTTPException(409,"لا يمكن تغيير عنوان بوابة VPN أثناء وجود تحويل منافذ بعيد مفعّل؛ أوقف التحويل أولاً")
     public_key=""
     encrypted_private=""
     encrypted_secret=""

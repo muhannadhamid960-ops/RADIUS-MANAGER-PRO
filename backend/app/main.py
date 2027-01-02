@@ -13,6 +13,7 @@ import json
 import tempfile
 import subprocess
 import socket
+import secrets
 from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, Depends, HTTPException, Request
@@ -282,6 +283,42 @@ class PaymentReceipt(Base):
     issued_by:Mapped[str]=mapped_column(String(64))
     issued_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
+class Reseller(Base):
+    __tablename__="resellers"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    name:Mapped[str]=mapped_column(String(120),unique=True,index=True)
+    parent_reseller_id:Mapped[int|None]=mapped_column(ForeignKey("resellers.id"),nullable=True,index=True)
+    commission_percent:Mapped[Decimal]=mapped_column(Numeric(5,2),default=Decimal("0"))
+    wallet_balance:Mapped[Decimal]=mapped_column(Numeric(12,2),default=Decimal("0"))
+    active:Mapped[bool]=mapped_column(Boolean,default=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
+class ResellerLedger(Base):
+    __tablename__="reseller_ledger"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    reseller_id:Mapped[int]=mapped_column(ForeignKey("resellers.id"),index=True)
+    entry_type:Mapped[str]=mapped_column(String(24))
+    amount:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    balance_after:Mapped[Decimal]=mapped_column(Numeric(12,2))
+    reference_type:Mapped[str]=mapped_column(String(32),default="")
+    reference_id:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    note:Mapped[str]=mapped_column(String(300),default="")
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc),index=True)
+
+class PrepaidVoucher(Base):
+    __tablename__="prepaid_vouchers"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    code_hash:Mapped[str]=mapped_column(String(64),unique=True,index=True)
+    code_last4:Mapped[str]=mapped_column(String(4))
+    plan_id:Mapped[int]=mapped_column(ForeignKey("plans.id"),index=True)
+    reseller_id:Mapped[int|None]=mapped_column(ForeignKey("resellers.id"),nullable=True,index=True)
+    expires_at:Mapped[datetime]=mapped_column(DateTime,index=True)
+    redeemed_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+    subscriber_id:Mapped[int|None]=mapped_column(ForeignKey("subscribers.id"),nullable=True)
+    subscription_id:Mapped[int|None]=mapped_column(ForeignKey("subscriptions.id"),nullable=True)
+    radius_synced_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
+
 class CashClosing(Base):
     __tablename__="cash_closings"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
@@ -373,6 +410,27 @@ class PlanOut(PlanIn):
     model_config=ConfigDict(from_attributes=True)
     id:int
     active:bool
+
+class ResellerIn(BaseModel):
+    name:str=Field(min_length=2,max_length=120)
+    parent_reseller_id:int|None=None
+    commission_percent:Decimal=Field(default=Decimal("0"),ge=0,le=100)
+
+class WalletCreditIn(BaseModel):
+    amount:Decimal=Field(gt=0,le=999999999)
+    note:str=Field(default="",max_length=300)
+
+class VoucherBatchIn(BaseModel):
+    plan_id:int=Field(gt=0)
+    quantity:int=Field(ge=1,le=500)
+    reseller_id:int|None=None
+    expires_in_days:int=Field(default=365,ge=1,le=3650)
+
+class VoucherRedeemIn(BaseModel):
+    code:str=Field(min_length=24,max_length=24,pattern="^[A-Fa-f0-9]{24}$")
+    username:str=Field(min_length=2,max_length=64,pattern="^[A-Za-z0-9_.@-]+$")
+    full_name:str=Field(min_length=2,max_length=160)
+    phone:str=Field(default="",max_length=32)
 
 app=FastAPI(title="RADIUS Manager Pro API",version="0.3.0",docs_url=None,redoc_url=None,openapi_url=None)
 
@@ -2417,6 +2475,185 @@ def create_plan(payload:PlanIn,db:Session=Depends(db_session)):
 def list_subscriptions(db:Session=Depends(db_session)):
     return db.query(Subscription).order_by(Subscription.id.desc()).limit(500).all()
 
+def _finance_claims(request:Request):
+    claims=decode_token(request.headers.get("authorization","")[7:])
+    if not claims or claims.get("role") not in {"admin","finance"}:
+        raise HTTPException(403,"هذه العملية متاحة للمدير والمالية فقط")
+    return claims
+
+
+@app.get("/api/resellers")
+def list_resellers(request:Request,db:Session=Depends(db_session)):
+    _finance_claims(request)
+    rows=db.query(Reseller).order_by(Reseller.id.desc()).limit(500).all()
+    return [{"id":x.id,"name":x.name,"parent_reseller_id":x.parent_reseller_id,
+        "commission_percent":str(x.commission_percent),"wallet_balance":str(x.wallet_balance),
+        "active":x.active} for x in rows]
+
+
+@app.post("/api/resellers",status_code=201)
+def create_reseller(payload:ResellerIn,request:Request,db:Session=Depends(db_session)):
+    claims=_finance_claims(request)
+    name=payload.name.strip()
+    if db.query(Reseller).filter_by(name=name).first():
+        raise HTTPException(409,"اسم الوكيل موجود مسبقاً")
+    if payload.parent_reseller_id:
+        parent=db.get(Reseller,payload.parent_reseller_id)
+        if parent is None or not parent.active:
+            raise HTTPException(404,"الوكيل الرئيسي غير موجود أو موقوف")
+    item=Reseller(name=name,parent_reseller_id=payload.parent_reseller_id,
+        commission_percent=payload.commission_percent,wallet_balance=Decimal("0"))
+    db.add(item)
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="reseller.created",target=name,details="Reseller account created"))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"اسم الوكيل أو بياناته متعارضة")
+    db.refresh(item)
+    return {"id":item.id,"name":item.name,"wallet_balance":str(item.wallet_balance)}
+
+
+@app.post("/api/resellers/{reseller_id}/wallet/credit")
+def credit_reseller_wallet(reseller_id:int,payload:WalletCreditIn,request:Request,db:Session=Depends(db_session)):
+    claims=_finance_claims(request)
+    reseller=db.query(Reseller).filter_by(id=reseller_id).with_for_update().first()
+    if reseller is None: raise HTTPException(404,"الوكيل غير موجود")
+    if not reseller.active: raise HTTPException(409,"حساب الوكيل موقوف")
+    reseller.wallet_balance=Decimal(reseller.wallet_balance)+payload.amount
+    db.add(ResellerLedger(reseller_id=reseller.id,entry_type="credit",amount=payload.amount,
+        balance_after=reseller.wallet_balance,reference_type="wallet_credit",note=payload.note))
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="reseller.wallet.credit",target=str(reseller.id),
+        details=f"amount={payload.amount}"))
+    db.commit()
+    return {"reseller_id":reseller.id,"wallet_balance":str(reseller.wallet_balance)}
+
+
+@app.get("/api/resellers/{reseller_id}/ledger")
+def reseller_ledger(reseller_id:int,request:Request,db:Session=Depends(db_session)):
+    _finance_claims(request)
+    if db.get(Reseller,reseller_id) is None: raise HTTPException(404,"الوكيل غير موجود")
+    rows=db.query(ResellerLedger).filter_by(reseller_id=reseller_id).order_by(ResellerLedger.id.desc()).limit(500).all()
+    return [{"id":x.id,"entry_type":x.entry_type,"amount":str(x.amount),"balance_after":str(x.balance_after),
+        "reference_type":x.reference_type,"reference_id":x.reference_id,"note":x.note,
+        "created_at":x.created_at.isoformat()} for x in rows]
+
+
+@app.post("/api/vouchers/batch",status_code=201)
+def generate_voucher_batch(payload:VoucherBatchIn,request:Request,db:Session=Depends(db_session)):
+    claims=_finance_claims(request)
+    plan=db.get(Plan,payload.plan_id)
+    if plan is None or not plan.active: raise HTTPException(404,"الباقة غير موجودة أو موقوفة")
+    reseller=None
+    parent=None
+    total=(Decimal(plan.price)*payload.quantity).quantize(Decimal("0.01"))
+    if payload.reseller_id:
+        reseller=db.query(Reseller).filter_by(id=payload.reseller_id).with_for_update().first()
+        if reseller is None or not reseller.active: raise HTTPException(404,"الوكيل غير موجود أو موقوف")
+        if Decimal(reseller.wallet_balance)<total: raise HTTPException(409,"رصيد محفظة الوكيل لا يكفي لإصدار البطاقات")
+        reseller.wallet_balance=Decimal(reseller.wallet_balance)-total
+        db.add(ResellerLedger(reseller_id=reseller.id,entry_type="debit",amount=total,
+            balance_after=reseller.wallet_balance,reference_type="voucher_batch",note=f"إصدار {payload.quantity} بطاقة"))
+        if reseller.parent_reseller_id:
+            parent=db.query(Reseller).filter_by(id=reseller.parent_reseller_id).with_for_update().first()
+            if parent and parent.active and Decimal(parent.commission_percent)>0:
+                commission=(total*Decimal(parent.commission_percent)/Decimal("100")).quantize(Decimal("0.01"))
+                if commission:
+                    parent.wallet_balance=Decimal(parent.wallet_balance)+commission
+                    db.add(ResellerLedger(reseller_id=parent.id,entry_type="commission",amount=commission,
+                        balance_after=parent.wallet_balance,reference_type="voucher_batch",note=f"عمولة وكيل فرعي: {payload.quantity} بطاقة"))
+    expires=datetime.now(timezone.utc).replace(tzinfo=None)+timedelta(days=payload.expires_in_days)
+    codes=[]
+    for _ in range(payload.quantity):
+        code=secrets.token_hex(12).upper()
+        digest=hashlib.sha256(code.encode("ascii")).hexdigest()
+        db.add(PrepaidVoucher(code_hash=digest,code_last4=code[-4:],plan_id=plan.id,
+            reseller_id=reseller.id if reseller else None,expires_at=expires))
+        codes.append(code)
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="voucher.batch.created",target=str(plan.id),
+        details=f"quantity={payload.quantity}; reseller_id={reseller.id if reseller else 'direct'}"))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"تعارض أثناء إصدار البطاقات؛ لم يتم اعتماد العملية")
+    return {"plan_id":plan.id,"quantity":len(codes),"expires_at":expires.isoformat(),
+        "reseller_id":reseller.id if reseller else None,"codes":codes,
+        "message":"تُعرض الرموز مرة واحدة فقط؛ احفظها واطبعها بأمان."}
+
+
+@app.get("/api/vouchers")
+def list_vouchers(request:Request,db:Session=Depends(db_session),limit:int=200):
+    _finance_claims(request)
+    limit=max(1,min(limit,500))
+    rows=db.query(PrepaidVoucher).order_by(PrepaidVoucher.id.desc()).limit(limit).all()
+    return [{"id":x.id,"code_last4":x.code_last4,"plan_id":x.plan_id,"reseller_id":x.reseller_id,
+        "expires_at":x.expires_at.isoformat(),"redeemed_at":x.redeemed_at.isoformat() if x.redeemed_at else None,
+        "radius_synced":bool(x.radius_synced_at),"subscriber_id":x.subscriber_id} for x in rows]
+
+
+@app.post("/api/vouchers/redeem",status_code=201)
+def redeem_voucher(payload:VoucherRedeemIn,db:Session=Depends(db_session)):
+    if radius_engine is None:
+        raise HTTPException(503,"اتصال FreeRADIUS غير مهيأ؛ لم يتم استرداد البطاقة")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key:
+        raise HTTPException(503,"مفتاح تشفير RADIUS غير مهيأ")
+    code=payload.code.upper()
+    digest=hashlib.sha256(code.encode("ascii")).hexdigest()
+    voucher=db.query(PrepaidVoucher).filter_by(code_hash=digest).with_for_update().first()
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    if voucher is None or not hmac.compare_digest(voucher.code_hash,digest):
+        raise HTTPException(404,"رمز البطاقة غير صحيح")
+    if voucher.redeemed_at is not None: raise HTTPException(409,"تم استخدام البطاقة مسبقاً")
+    if voucher.expires_at<now: raise HTTPException(410,"انتهت صلاحية البطاقة")
+    plan=db.get(Plan,voucher.plan_id)
+    if plan is None or not plan.active: raise HTTPException(409,"الباقة المرتبطة بالبطاقة موقوفة")
+    subscriber=db.query(Subscriber).filter_by(username=payload.username).with_for_update().first()
+    if subscriber is None:
+        subscriber=Subscriber(username=payload.username,full_name=payload.full_name,phone=payload.phone,active=True)
+        db.add(subscriber);db.flush()
+    else:
+        active=db.query(Subscription.id).filter(Subscription.subscriber_id==subscriber.id,
+            Subscription.status=="active",Subscription.start_date<=now.date(),Subscription.end_date>=now.date()).first()
+        if active: raise HTTPException(409,"المشترك لديه اشتراك سارٍ بالفعل")
+        subscriber.full_name=payload.full_name
+        subscriber.phone=payload.phone
+        subscriber.active=True
+    start=now.date()
+    end=start+timedelta(days=plan.validity_days-1)
+    subscription=Subscription(subscriber_id=subscriber.id,plan_id=plan.id,start_date=start,end_date=end,status="active")
+    db.add(subscription);db.flush()
+    invoice=Invoice(subscription_id=subscription.id,
+        invoice_number=f"RMP-VCH-{now:%Y%m%d}-{subscription.id:06d}",
+        amount=plan.price,currency="IQD",issue_date=start,due_date=start)
+    db.add(invoice);db.flush()
+    db.add(Payment(invoice_id=invoice.id,amount=plan.price,method="voucher",reference="Voucher ****"+voucher.code_last4))
+    encrypted=Fernet(key.encode()).encrypt(code.encode("ascii")).decode()
+    credential=db.query(SubscriberCredential).filter_by(subscriber_id=subscriber.id).first()
+    if credential is None:
+        db.add(SubscriberCredential(subscriber_id=subscriber.id,encrypted_password=encrypted))
+    else:
+        credential.encrypted_password=encrypted
+    voucher.redeemed_at=now
+    voucher.subscriber_id=subscriber.id
+    voucher.subscription_id=subscription.id
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,"تم استرداد البطاقة بالتزامن؛ تحقق من حالة البطاقة قبل إعادة المحاولة")
+    try:
+        _sync_radius_credential(db,subscriber,code)
+        voucher.radius_synced_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(502,"تم تسجيل الاسترداد بأمان، لكن مزامنة FreeRADIUS لم تكتمل؛ سيعيد عامل المزامنة المحاولة تلقائياً.") from exc
+    return {"success":True,"username":subscriber.username,"subscription_id":subscription.id,
+        "end_date":end.isoformat(),"radius_synced":True,"message":"تم تفعيل البطاقة وتسجيلها في FreeRADIUS."}
+
+
 @app.post("/api/subscriptions",response_model=SubscriptionOut,status_code=201)
 def create_subscription(payload:SubscriptionIn,db:Session=Depends(db_session)):
     subscriber=db.get(Subscriber,payload.subscriber_id)
@@ -3222,16 +3459,44 @@ async def _subscriber_expiration_loop():
         await asyncio.sleep(60)
 
 
+async def _voucher_radius_sync_loop():
+    """Retry FreeRADIUS synchronization for already-redeemed voucher credentials."""
+    while True:
+        db=SessionLocal()
+        try:
+            pending=db.query(PrepaidVoucher).filter(
+                PrepaidVoucher.redeemed_at.isnot(None),
+                PrepaidVoucher.radius_synced_at.is_(None),
+                PrepaidVoucher.subscriber_id.isnot(None)
+            ).order_by(PrepaidVoucher.id.asc()).limit(50).all()
+            for voucher in pending:
+                subscriber=db.get(Subscriber,voucher.subscriber_id)
+                if subscriber is None:
+                    continue
+                try:
+                    _resync_saved_radius_credential(db,subscriber)
+                    voucher.radius_synced_at=datetime.now(timezone.utc).replace(tzinfo=None)
+                    db.commit()
+                except Exception:
+                    db.rollback()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+        await asyncio.sleep(60)
+
+
 @app.on_event("startup")
 async def start_remote_vpn_health_monitor():
     app.state.remote_vpn_health_task=asyncio.create_task(_remote_vpn_health_loop())
     app.state.subscriber_expiration_task=asyncio.create_task(_subscriber_expiration_loop())
     app.state.subscriber_fup_task=asyncio.create_task(_subscriber_fup_loop())
+    app.state.voucher_radius_sync_task=asyncio.create_task(_voucher_radius_sync_loop())
 
 
 @app.on_event("shutdown")
 async def stop_remote_vpn_health_monitor():
-    for task_name in ("remote_vpn_health_task","subscriber_expiration_task","subscriber_fup_task"):
+    for task_name in ("remote_vpn_health_task","subscriber_expiration_task","subscriber_fup_task","voucher_radius_sync_task"):
         task=getattr(app.state,task_name,None)
         if task:
             task.cancel()

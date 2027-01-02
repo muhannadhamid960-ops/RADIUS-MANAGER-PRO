@@ -56,8 +56,8 @@ conn rmp-l2tp
     leftprotoport=17/1701
     right=%any
     rightprotoport=17/1701
-    ike=aes256-sha256-modp2048,aes128-sha256-modp2048!
-    esp=aes256-sha256,aes128-sha256!
+    ike=aes256-sha256-modp2048,aes128-sha256-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024!
+    esp=aes256-sha256,aes128-sha256,aes256-sha1,aes128-sha1!
     dpddelay=30s
     dpdtimeout=120s
     dpdaction=clear

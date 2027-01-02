@@ -2506,6 +2506,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
     if radius_required and radius_engine is None:
         raise HTTPException(503,"اتصال قاعدة FreeRADIUS غير مهيأ؛ لا يمكن إنشاء بيانات مصادقة SSTP أو NAS")
     radius_inserted=False
+    db_committed=False
     credentials={}
     radius_secret=""
     vpn_ip=""
@@ -2578,6 +2579,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
         db.add(AuditEvent(actor=claims.get("sub","admin"),action="router.remote_vpn_provisioned",
             target=router.name,details=f"protocol={payload.protocol};vpn_ip={vpn_ip};api_port={api_port};winbox_port={winbox_port}"))
         db.commit()
+        db_committed=True
         db.refresh(vpn_client)
         server_peer_status="pending"
         server_apply_message="لم يتم تطبيق إعداد الخادم تلقائياً؛ استخدم زر تطبيق إعدادات البروتوكول."
@@ -2621,6 +2623,8 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
             "connection_status":"pending","routeros_script":script,"one_line_command":script.replace("\n",";"),
             "server_peer_status":server_peer_status,"message":"تم إنشاء بيانات الربط وتوليد الأمر. "+server_apply_message+" نفّذ الأمر على MikroTik بعد التأكد من حالة الخادم."}
     except HTTPException:
+        if db_committed:
+            raise
         db.rollback()
         try:
             rollback_radius_records()
@@ -2628,6 +2632,8 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
             raise HTTPException(503,"تعذر التراجع عن سجلات RADIUS بعد فشل تجهيز الراوتر؛ يلزم فحص FreeRADIUS")
         raise
     except IntegrityError:
+        if db_committed:
+            raise HTTPException(503,"تم حفظ بيانات الربط لكن حدث تعارض لاحق؛ راجع سجل VPN لهذا الراوتر")
         db.rollback()
         try:
             rollback_radius_records()
@@ -2635,6 +2641,8 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
             raise HTTPException(503,"تعذر التراجع عن سجلات RADIUS بعد تعارض التخصيص؛ يلزم فحص FreeRADIUS")
         raise HTTPException(409,"تعارض في تخصيص عنوان VPN أو أحد المنافذ؛ أعد المحاولة")
     except Exception as exc:
+        if db_committed:
+            raise HTTPException(503,"تم حفظ بيانات الربط، لكن تعذر إكمال إنشاء أمر MikroTik؛ افتح سجل عميل VPN لاستعادته") from exc
         db.rollback()
         try:
             rollback_radius_records()

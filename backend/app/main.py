@@ -2714,9 +2714,9 @@ def get_remote_router_vpn(router_id:int,request:Request,db:Session=Depends(db_se
         "connection_status":router.connection_status,"last_seen_at":router.last_seen_at}
 
 
-def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,source_cidr:str|None=None,winbox_enabled:bool|None=None):
+def _remote_port_forward_control(action:str,router:MikrotikRouter,server_ip:str,server_network:str,source_cidr:str|None=None,winbox_enabled:bool|None=None):
     payload={"action":action,"router_id":router.id,"vpn_ip":router.vpn_ip,
-        "server_ip":server_ip,"api_port":router.remote_api_port,
+        "server_ip":server_ip,"server_network":server_network,"api_port":router.remote_api_port,
         "winbox_port":router.remote_winbox_port,
         "winbox_enabled":router.remote_winbox_enabled if winbox_enabled is None else winbox_enabled,
         "source_cidr":source_cidr if source_cidr is not None else router.remote_access_cidr}
@@ -2785,7 +2785,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
                 raise HTTPException(409,"مدير تحويل المنافذ الحالي يدعم عنوان الخادم العام IPv4 فقط")
         except ValueError:
             pass
-        result=_remote_port_forward_control("activate",router,server_ip,str(allowed_source),payload.winbox_enabled)
+        result=_remote_port_forward_control("activate",router,server_ip,str(vpn_pool),str(allowed_source),payload.winbox_enabled)
         router.remote_forward_active=True
         router.remote_winbox_enabled=payload.winbox_enabled
         router.remote_access_cidr=str(allowed_source)
@@ -2793,7 +2793,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     else:
         if not router.remote_forward_active:
             return {"success":True,"active":False,"message":"تحويل المنافذ غير مفعّل لهذا الراوتر"}
-        result=_remote_port_forward_control("deactivate",router,server_ip,winbox_enabled=router.remote_winbox_enabled)
+        result=_remote_port_forward_control("deactivate",router,server_ip,str(vpn_pool),winbox_enabled=router.remote_winbox_enabled)
         router.remote_forward_active=False
         router.remote_access_cidr=""
         action_name="router.remote_port_forward_deactivated"
@@ -2804,7 +2804,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     except Exception as exc:
         db.rollback()
         try:
-            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,source_for_audit,router.remote_winbox_enabled)
+            _remote_port_forward_control("activate" if was_active else "deactivate",router,server_ip,str(vpn_pool),source_for_audit,router.remote_winbox_enabled)
         except Exception:
             raise HTTPException(503,"فشل حفظ حالة تحويل المنافذ وتعذر إعادة مزامنة قواعد الخادم؛ يلزم فحص قواعد NAT") from exc
         raise HTTPException(503,"تعذر حفظ حالة تحويل المنافذ؛ تمت إعادة قواعد الخادم إلى حالتها السابقة") from exc

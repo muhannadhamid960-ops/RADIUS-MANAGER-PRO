@@ -40,10 +40,28 @@ def upgrade():
             )
             existing.add(column.name)
 
-    # Recreate indexes on the router/staff tables after their missing columns exist.
+    # Recreate regular ORM indexes and named uniqueness guards after restoring columns.
     for table_name in ("mikrotik_routers", "staff_users"):
         for index in Base.metadata.tables[table_name].indexes:
             index.create(bind=bind, checkfirst=True)
+
+    unique_indexes = {
+        "mikrotik_routers": (
+            ("uq_mikrotik_routers_vpn_ip", ("vpn_ip",)),
+            ("uq_mikrotik_routers_remote_api_port", ("remote_api_port",)),
+            ("uq_mikrotik_routers_remote_winbox_port", ("remote_winbox_port",)),
+        ),
+        "staff_users": (
+            ("uq_staff_users_vpn_ip", ("vpn_ip",)),
+            ("uq_staff_users_remote_api_port", ("remote_api_port",)),
+            ("uq_staff_users_remote_winbox_port", ("remote_winbox_port",)),
+        ),
+    }
+    for table_name, definitions in unique_indexes.items():
+        existing_indexes = {item["name"] for item in sa.inspect(bind).get_indexes(table_name)}
+        for name, columns in definitions:
+            if name not in existing_indexes:
+                op.create_index(name, table_name, list(columns), unique=True)
 
 
 def downgrade():

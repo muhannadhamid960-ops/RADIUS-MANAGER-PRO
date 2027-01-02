@@ -2087,11 +2087,19 @@ async def disconnect_radius_user(username:str,request:Request,db:Session=Depends
         if not row["secret"]:
             results.append({"nas":row["nasipaddress"],"success":False,"detail":"NAS غير مسجل أو لا يملك Shared Secret"})
             continue
+        try:
+            nas_address=ipaddress.ip_address(str(row["nasipaddress"]).strip())
+            if not isinstance(nas_address,ipaddress.IPv4Address):
+                raise ValueError("NAS-IP-Address must be IPv4")
+        except ValueError:
+            results.append({"nas":str(row["nasipaddress"])[:80],"success":False,"detail":"عنوان NAS غير صالح؛ تم تجاهل طلب الفصل"})
+            continue
+        nas_ip=str(nas_address)
         session_id=str(row["acctsessionid"] or "")
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",session_id):
             results.append({"nas":row["nasipaddress"],"success":False,"detail":"Acct-Session-Id غير صالح"})
             continue
-        packet=f'User-Name = "{username}"\nAcct-Session-Id = "{session_id}"\nNAS-IP-Address = {row["nasipaddress"]}\n'
+        packet=f'User-Name = "{username}"\nAcct-Session-Id = "{session_id}"\nNAS-IP-Address = {nas_ip}\n'
         secret_path=None
         try:
             with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",delete=False) as secret_file:
@@ -2099,7 +2107,7 @@ async def disconnect_radius_user(username:str,request:Request,db:Session=Depends
                 secret_path=secret_file.name
             os.chmod(secret_path,0o600)
             proc=await asyncio.create_subprocess_exec(
-                "radclient","-r","1","-t","3","-S",secret_path,f'{row["nasipaddress"]}:{coa_port}',"disconnect",
+                "radclient","-r","1","-t","3","-S",secret_path,f'{nas_ip}:{coa_port}',"disconnect",
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,
             )
             stdout,stderr=await asyncio.wait_for(proc.communicate(packet.encode()),timeout=5)

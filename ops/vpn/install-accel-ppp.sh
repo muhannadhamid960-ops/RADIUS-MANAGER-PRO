@@ -59,3 +59,6 @@ chmod 0644 "$INSTALL_MARKER"
 
 echo "تم تثبيت ACCEL-PPP $VERSION و strongSwan."
 echo "لم يتم إنشاء إعدادات مستخدمين، أو تشغيل خدمات VPN، أو فتح منافذ الشبكة."
+
+# Install the guarded systemd unit and controller, but leave the VPN listener disabled.
+bash "$(dirname "$0")/install-accel-ppp-manager.sh"

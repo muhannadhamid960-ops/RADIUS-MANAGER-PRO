@@ -69,7 +69,6 @@ class StaffUser(Base):
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
-    remote_winbox_enabled:Mapped[bool]=mapped_column(Boolean,default=True)
     remote_access_cidr:Mapped[str]=mapped_column(String(64),default="")
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
@@ -143,6 +142,7 @@ class MikrotikRouter(Base):
     remote_api_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_winbox_port:Mapped[int|None]=mapped_column(Integer,nullable=True,unique=True)
     remote_forward_active:Mapped[bool]=mapped_column(Boolean,default=False)
+    remote_winbox_enabled:Mapped[bool]=mapped_column(Boolean,default=True)
     remote_access_cidr:Mapped[str]=mapped_column(String(64),default="")
     connection_status:Mapped[str]=mapped_column(String(20),default="pending",index=True)
     last_seen_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
@@ -2769,7 +2769,7 @@ def set_remote_router_port_forward(router_id:int,payload:RemotePortForwardIn,req
     else:
         if not router.remote_forward_active:
             return {"success":True,"active":False,"message":"تحويل المنافذ غير مفعّل لهذا الراوتر"}
-        result=_remote_port_forward_control("deactivate",router,server_ip)
+        result=_remote_port_forward_control("deactivate",router,server_ip,winbox_enabled=router.remote_winbox_enabled)
         router.remote_forward_active=False
         router.remote_access_cidr=""
         action_name="router.remote_port_forward_deactivated"

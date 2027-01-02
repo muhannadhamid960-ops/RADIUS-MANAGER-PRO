@@ -12,7 +12,7 @@ from pathlib import Path
 
 CONFIG = Path("/etc/accel-ppp.conf")
 UNIT = "rmp-accel-ppp-daemon.service"
-ALLOWED = {"status", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
+ALLOWED = {"status", "validate", "prestart", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
 
 
 def run(args, check=True):
@@ -172,6 +172,14 @@ def main():
         return
     if action.startswith("ipsec-"):
         handle_ipsec(action)
+        return
+    if action == "prestart":
+        report = validate_config()
+        if "l2tp" in report["protocols"]:
+            ipsec = run(["/usr/bin/systemctl", "is-active", "strongswan-starter.service"], check=False)
+            if ipsec.stdout.strip() != "active":
+                raise ValueError("strongSwan يجب أن يكون نشطاً قبل تشغيل ACCEL-PPP مع L2TP.")
+        print("ACCEL-PPP pre-start validation passed.")
         return
     if action == "status":
         result = run(["/usr/bin/systemctl", "is-active", UNIT], check=False)

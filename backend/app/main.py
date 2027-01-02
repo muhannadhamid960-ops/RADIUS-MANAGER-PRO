@@ -2688,7 +2688,7 @@ def provision_remote_router_vpn(router_id:int,payload:RemoteVPNProvisionIn,reque
             "connection_status":"pending","routeros_script":script,"one_line_command":script.replace("\n",";"),
             "server_peer_status":server_peer_status,"radius_ready":radius_ready,
             "message":"تم إنشاء بيانات الربط وتوليد الأمر. "+server_apply_message+" نفّذ الأمر على MikroTik بعد التأكد من حالة الخادم."+
-                (" إذا كانت إضافة Managed NAS، "+(radius_ready?"تمت إعادة تشغيل FreeRADIUS لتحميل العميل.":"تعذرت إعادة تشغيل FreeRADIUS؛ أعد تشغيله يدوياً لتحميل NAS الجديد." ):"")}
+                (" إذا كانت إضافة Managed NAS، "+("تمت إعادة تشغيل FreeRADIUS لتحميل العميل." if radius_ready else "تعذرت إعادة تشغيل FreeRADIUS؛ أعد تشغيله يدوياً لتحميل NAS الجديد.") if payload.client_type=="managed_nas" else "")}
     except HTTPException:
         if db_committed:
             raise

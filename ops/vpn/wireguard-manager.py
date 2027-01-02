@@ -103,11 +103,27 @@ def validate_config(data):
     return True
 
 
+def _sync_running_interface(config_path):
+    stripped = run(["/usr/bin/wg-quick", "strip", str(config_path)]).stdout
+    fd, stripped_path = tempfile.mkstemp(prefix=".wg0.sync.", dir="/run")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(stripped)
+            stream.flush()
+            os.fsync(stream.fileno())
+        run(["/usr/bin/wg", "syncconf", "wg0", stripped_path])
+    finally:
+        if os.path.exists(stripped_path):
+            os.unlink(stripped_path)
+
+
 def apply_config():
     data = sys.stdin.read(MAX_CONFIG + 1)
     validate_config(data)
     CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     old = CONFIG.read_bytes() if CONFIG.exists() else None
+    was_active = run(["/usr/bin/systemctl", "is-active", UNIT], check=False).returncode == 0
     fd, temp_name = tempfile.mkstemp(prefix=".wg0.", dir=str(CONFIG.parent))
     try:
         os.fchmod(fd, 0o600)
@@ -118,7 +134,11 @@ def apply_config():
         run(["/usr/bin/wg-quick", "strip", temp_name])
         os.replace(temp_name, CONFIG)
         try:
-            run(["/usr/bin/systemctl", "restart", UNIT])
+            if was_active:
+                # wg syncconf updates peers and keys without taking wg0 down.
+                _sync_running_interface(CONFIG)
+            else:
+                run(["/usr/bin/systemctl", "start", UNIT])
         except Exception:
             if old is None:
                 CONFIG.unlink(missing_ok=True)
@@ -130,12 +150,16 @@ def apply_config():
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(restore_name, CONFIG)
-            run(["/usr/bin/systemctl", "restart", UNIT], check=False)
+            if was_active and CONFIG.exists():
+                _sync_running_interface(CONFIG)
+            elif not was_active:
+                run(["/usr/bin/systemctl", "stop", UNIT], check=False)
             raise
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
-    print("WireGuard configuration applied; service restart requested.")
+    print("WireGuard configuration applied in place; existing interface sessions were not restarted." if was_active
+          else "WireGuard service started with the new configuration.")
 
 
 def main():

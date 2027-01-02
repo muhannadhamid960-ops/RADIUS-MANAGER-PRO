@@ -102,6 +102,10 @@ class Plan(Base):
     validity_days:Mapped[int]=mapped_column(Integer)
     price:Mapped[Decimal]=mapped_column(Numeric(12,2))
     active:Mapped[bool]=mapped_column(Boolean,default=True)
+    daily_quota_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
+    monthly_quota_bytes:Mapped[int]=mapped_column(BigInteger,default=0,server_default="0")
+    fup_download_mbps:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
+    fup_upload_mbps:Mapped[int]=mapped_column(Integer,default=0,server_default="0")
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
 
 class Subscription(Base):
@@ -112,6 +116,8 @@ class Subscription(Base):
     start_date:Mapped[date]=mapped_column(Date)
     end_date:Mapped[date]=mapped_column(Date)
     status:Mapped[str]=mapped_column(String(20),default="active",index=True)
+    fup_applied:Mapped[bool]=mapped_column(Boolean,default=False,server_default="0")
+    fup_updated_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     radius_enforced_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     disconnect_sent_at:Mapped[datetime|None]=mapped_column(DateTime,nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime,default=lambda:datetime.now(timezone.utc))
@@ -318,6 +324,7 @@ class SubscriptionOut(BaseModel):
     start_date:date
     end_date:date
     status:str
+    fup_applied:bool=False
 
 class PortalLoginIn(BaseModel):
     username:str=Field(min_length=2,max_length=64)
@@ -344,6 +351,10 @@ class PlanIn(BaseModel):
     upload_mbps:int=Field(gt=0,le=100000)
     validity_days:int=Field(gt=0,le=3650)
     price:Decimal=Field(ge=0,le=999999999)
+    daily_quota_bytes:int=Field(default=0,ge=0,le=10**15)
+    monthly_quota_bytes:int=Field(default=0,ge=0,le=10**15)
+    fup_download_mbps:int=Field(default=0,ge=0,le=100000)
+    fup_upload_mbps:int=Field(default=0,ge=0,le=100000)
 class PlanOut(PlanIn):
     model_config=ConfigDict(from_attributes=True)
     id:int
@@ -806,7 +817,7 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
     with radius_engine.begin() as conn:
         conn.execute(text("DELETE FROM radcheck WHERE username=:u AND attribute IN ('Cleartext-Password','Auth-Type','Expiration')"),{"u":subscriber.username})
         conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Cleartext-Password',':=',:p)"),{"u":subscriber.username,"p":plain_password})
-        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute IN ('Mikrotik-Rate-Limit','Session-Timeout')"),{"u":subscriber.username})
+        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute IN ('Mikrotik-Rate-Limit','Session-Timeout','WISPr-Bandwidth-Max-Up','WISPr-Bandwidth-Max-Down')"),{"u":subscriber.username})
         if not subscriber.active or active_sub is None:
             conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Auth-Type',':=','Reject')"),{"u":subscriber.username})
         else:
@@ -816,6 +827,8 @@ def _sync_radius_credential(db:Session, subscriber:Subscriber, plain_password:st
             else:
                 rate=f"{plan.upload_mbps}M/{plan.download_mbps}M"
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Rate-Limit',':=',:rate)"),{"u":subscriber.username,"rate":rate})
+                conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'WISPr-Bandwidth-Max-Down',':=',:down),(:u,'WISPr-Bandwidth-Max-Up',':=',:up)"),
+                    {"u":subscriber.username,"down":int(plan.download_mbps)*1000000,"up":int(plan.upload_mbps)*1000000})
                 expiry=(datetime.combine(active_sub.end_date + timedelta(days=1),datetime.min.time(),tzinfo=timezone.utc)-datetime.now(timezone.utc)).total_seconds()
                 conn.execute(text("INSERT INTO radcheck (username,attribute,op,value) VALUES (:u,'Expiration','==',:expiry)"),{"u":subscriber.username,"expiry":(active_sub.end_date + timedelta(days=1)).strftime("%b %d %Y 00:00:00")})
                 conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Session-Timeout',':=',:seconds)"),{"u":subscriber.username,"seconds":max(1,int(expiry))})
@@ -2971,6 +2984,115 @@ def _disconnect_radius_username(username:str)->dict:
     return {"sent":len(rows),"acknowledged":acknowledged,"errors":errors}
 
 
+def _send_radius_coa_username(username:str, attributes:dict[str,str])->dict:
+    """Send RFC 5176 CoA-Request packets to active NAS sessions using their SQL secrets."""
+    if radius_engine is None or shutil.which("radclient") is None:
+        return {"sent":0,"acknowledged":0,"errors":["FreeRADIUS SQL or radclient is unavailable"]}
+    allowed={"Mikrotik-Rate-Limit","WISPr-Bandwidth-Max-Up","WISPr-Bandwidth-Max-Down"}
+    if not attributes or any(name not in allowed or not re.fullmatch(r"[A-Za-z0-9./: -]{1,96}",str(value)) for name,value in attributes.items()):
+        raise ValueError("Unsupported or unsafe CoA attributes")
+    with radius_engine.connect() as conn:
+        rows=conn.execute(text("""SELECT r.acctsessionid,r.nasipaddress,n.secret
+            FROM radacct r LEFT JOIN nas n ON n.nasname=r.nasipaddress
+            WHERE r.username=:username AND r.acctstoptime IS NULL"""),{"username":username}).mappings().all()
+    acknowledged=0
+    errors=[]
+    for row in rows:
+        secret_path=None
+        try:
+            nas_ip=str(ipaddress.IPv4Address(str(row["nasipaddress"]).strip()))
+            session_id=str(row["acctsessionid"] or "")
+            secret=str(row["secret"] or "")
+            if not secret or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",session_id):
+                raise ValueError("NAS shared secret or Acct-Session-Id is missing/invalid")
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",delete=False) as secret_file:
+                secret_file.write(secret)
+                secret_path=secret_file.name
+            os.chmod(secret_path,0o600)
+            packet=f'User-Name = "{username}"\\nAcct-Session-Id = "{session_id}"\\nNAS-IP-Address = {nas_ip}\\n'
+            for name,value in attributes.items():
+                packet+=f'{name} = "{value}"\\n'
+            proc=subprocess.run(["radclient","-r","1","-t","3","-S",secret_path,
+                f"{nas_ip}:{_radius_coa_port()}","coa"],input=packet,text=True,
+                capture_output=True,timeout=5,check=False,
+                env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C","LC_ALL":"C"})
+            if proc.returncode==0 and "CoA-ACK" in proc.stdout:
+                acknowledged+=1
+            else:
+                errors.append(f"{nas_ip}: {(proc.stdout+proc.stderr)[-300:]}")
+        except Exception as exc:
+            errors.append(str(exc)[:300])
+        finally:
+            if secret_path and os.path.exists(secret_path):
+                os.unlink(secret_path)
+    return {"sent":len(rows),"acknowledged":acknowledged,"errors":errors}
+
+
+async def _subscriber_fup_loop():
+    """Apply daily/monthly data caps from radacct and push live rate changes by CoA."""
+    while True:
+        db=SessionLocal()
+        try:
+            if radius_engine is not None:
+                now=datetime.now(timezone.utc)
+                day_start=datetime.combine(now.date(),datetime.min.time())
+                month_start=datetime(now.year,now.month,1)
+                active=db.query(Subscription).filter(
+                    Subscription.status=="active",Subscription.start_date<=now.date(),
+                    Subscription.end_date>=now.date()).order_by(
+                    Subscription.subscriber_id,Subscription.end_date.desc(),Subscription.id.desc()).all()
+                seen_subscribers=set()
+                for subscription in active:
+                    if subscription.subscriber_id in seen_subscribers:
+                        continue
+                    seen_subscribers.add(subscription.subscriber_id)
+                    subscriber=db.get(Subscriber,subscription.subscriber_id)
+                    plan=db.get(Plan,subscription.plan_id)
+                    if not subscriber or not plan or not subscriber.active:
+                        continue
+                    daily_used=monthly_used=0
+                    with radius_engine.connect() as conn:
+                        if plan.daily_quota_bytes:
+                            row=conn.execute(text("""SELECT COALESCE(SUM(
+                                (COALESCE(acctinputgigawords,0)*4294967296)+COALESCE(acctinputoctets,0)+
+                                (COALESCE(acctoutputgigawords,0)*4294967296)+COALESCE(acctoutputoctets,0)),0)
+                                FROM radacct WHERE username=:u AND acctstarttime>=:start"""),
+                                {"u":subscriber.username,"start":day_start}).scalar()
+                            daily_used=int(row or 0)
+                        if plan.monthly_quota_bytes:
+                            row=conn.execute(text("""SELECT COALESCE(SUM(
+                                (COALESCE(acctinputgigawords,0)*4294967296)+COALESCE(acctinputoctets,0)+
+                                (COALESCE(acctoutputgigawords,0)*4294967296)+COALESCE(acctoutputoctets,0)),0)
+                                FROM radacct WHERE username=:u AND acctstarttime>=:start"""),
+                                {"u":subscriber.username,"start":month_start}).scalar()
+                            monthly_used=int(row or 0)
+                    exceeded_month=bool(plan.monthly_quota_bytes and monthly_used>=plan.monthly_quota_bytes)
+                    exceeded_day=bool(plan.daily_quota_bytes and daily_used>=plan.daily_quota_bytes)
+                    apply_fup=exceeded_month or exceeded_day
+                    if apply_fup==bool(subscription.fup_applied):
+                        continue
+                    down=int(plan.fup_download_mbps if apply_fup else plan.download_mbps)
+                    up=int(plan.fup_upload_mbps if apply_fup else plan.upload_mbps)
+                    if apply_fup and (down<1 or up<1):
+                        continue
+                    rate=f"{up}M/{down}M"
+                    with radius_engine.begin() as conn:
+                        conn.execute(text("DELETE FROM radreply WHERE username=:u AND attribute IN ('Mikrotik-Rate-Limit','WISPr-Bandwidth-Max-Up','WISPr-Bandwidth-Max-Down')"),{"u":subscriber.username})
+                        conn.execute(text("INSERT INTO radreply (username,attribute,op,value) VALUES (:u,'Mikrotik-Rate-Limit',':=',:rate),(:u,'WISPr-Bandwidth-Max-Down',':=',:down),(:u,'WISPr-Bandwidth-Max-Up',':=',:up)"),
+                            {"u":subscriber.username,"rate":rate,"down":down*1000000,"up":up*1000000})
+                    attributes={"Mikrotik-Rate-Limit":rate,"WISPr-Bandwidth-Max-Down":str(down*1000000),"WISPr-Bandwidth-Max-Up":str(up*1000000)}
+                    outcome=_send_radius_coa_username(subscriber.username,attributes)
+                    if outcome["sent"]==0 or outcome["acknowledged"]==outcome["sent"]:
+                        subscription.fup_applied=apply_fup
+                        subscription.fup_updated_at=now.replace(tzinfo=None)
+                        db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+        await asyncio.sleep(60)
+
+
 async def _subscriber_expiration_loop():
     """Enforce expired subscriptions against FreeRADIUS and disconnect live NAS sessions."""
     while True:
@@ -2989,6 +3111,15 @@ async def _subscriber_expiration_loop():
             for subscription in pending:
                 subscriber=db.get(Subscriber,subscription.subscriber_id)
                 if subscriber is None:
+                    continue
+                replacement=db.query(Subscription.id).filter(
+                    Subscription.subscriber_id==subscriber.id,
+                    Subscription.status=="active",
+                    Subscription.start_date<=today,
+                    Subscription.end_date>=today,
+                    Subscription.id!=subscription.id
+                ).first()
+                if replacement:
                     continue
                 try:
                     if subscription.radius_enforced_at is None:
@@ -3013,11 +3144,12 @@ async def _subscriber_expiration_loop():
 async def start_remote_vpn_health_monitor():
     app.state.remote_vpn_health_task=asyncio.create_task(_remote_vpn_health_loop())
     app.state.subscriber_expiration_task=asyncio.create_task(_subscriber_expiration_loop())
+    app.state.subscriber_fup_task=asyncio.create_task(_subscriber_fup_loop())
 
 
 @app.on_event("shutdown")
 async def stop_remote_vpn_health_monitor():
-    for task_name in ("remote_vpn_health_task","subscriber_expiration_task"):
+    for task_name in ("remote_vpn_health_task","subscriber_expiration_task","subscriber_fup_task"):
         task=getattr(app.state,task_name,None)
         if task:
             task.cancel()

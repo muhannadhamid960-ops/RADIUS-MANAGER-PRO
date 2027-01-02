@@ -30,7 +30,7 @@ def encode_length(length: int) -> bytes:
         return bytes(((value >> 24) & 0xFF, (value >> 16) & 0xFF,
                       (value >> 8) & 0xFF, value & 0xFF))
     if length <= 0xFFFFFFFF:
-        return b"\\xf0" + length.to_bytes(4, "big")
+        return b"\xf0" + length.to_bytes(4, "big")
     raise ValueError("RouterOS word is too large")
 
 
@@ -71,7 +71,7 @@ def encode_word(value: str) -> bytes:
 
 
 def write_sentence(sock: socket.socket, words: list[str]) -> None:
-    sock.sendall(b"".join(encode_word(word) for word in words) + b"\\x00")
+    sock.sendall(b"".join(encode_word(word) for word in words) + b"\x00")
 
 
 def read_sentence(sock: socket.socket) -> list[str]:
@@ -132,7 +132,7 @@ class RouterOSAPI:
                 challenge_bytes = bytes.fromhex(challenge)
             except ValueError as exc:
                 raise RouterOSAPIError("Invalid RouterOS login challenge") from exc
-            digest = hashlib.md5(b"\\x00" + self.password.encode() + challenge_bytes).hexdigest()
+            digest = hashlib.md5(b"\x00" + self.password.encode() + challenge_bytes).hexdigest()
             write_sentence(sock, ["/login", "=name=" + self.username,
                                   "=response=00" + digest])
             self._read_reply(sock)

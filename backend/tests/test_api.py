@@ -77,11 +77,13 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     assert server_config.status_code == 200
     assert "/etc/wireguard/wg0.conf" in server_config.json()["files"]
     assert "PrivateKey =" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
-    assert "MIKROTIK_CLIENT_PUBLIC_KEY" not in server_config.json()["files"]["/etc/wireguard/wg0.conf"]\n    assert "PublicKey =" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
+    assert "MIKROTIK_CLIENT_PUBLIC_KEY" not in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
+    assert "PublicKey =" in server_config.json()["files"]["/etc/wireguard/wg0.conf"]
     generated = client.get(f"/api/vpn/profiles/{vpn.json()['id']}/routeros-script", headers=headers)
     assert generated.status_code == 200
     assert "/interface wireguard peers add" in generated.json()["script"]
-    assert "public-key=" in generated.json()["script"]\n    assert "private-key=" in generated.json()["script"]
+    assert "public-key=" in generated.json()["script"]
+    assert "private-key=" in generated.json()["script"]
     for protocol, port, extra, expected_file in [
         ("l2tp", 1701, {"username":"branch-l2tp","password":"L2TP-Client-Password-123!","ipsec_secret":"L2TP-IPsec-Secret-123!"}, "/etc/ipsec.conf"),
         ("sstp", 443, {"username":"branch-sstp","password":"SSTP-Client-Password-123!"}, "/etc/accel-ppp.conf"),

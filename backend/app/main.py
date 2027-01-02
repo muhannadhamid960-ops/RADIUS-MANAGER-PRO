@@ -1164,11 +1164,41 @@ def vpn_client_routeros_script(client_id:int,request:Request,db:Session=Depends(
 def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_session)):
     claims=_vpn_operator(request)
     item=db.get(VPNClient,client_id)
-    if item is None: raise HTTPException(404,"عميل VPN غير موجود")
+    if item is None:
+        raise HTTPException(404,"عميل VPN غير موجود")
+    radius_required=item.protocol in {"l2tp","sstp"} or item.client_type=="managed_nas"
+    credentials={}
+    if radius_required:
+        key=os.getenv("RADIUS_FERNET_KEY","")
+        if not key or radius_engine is None:
+            raise HTTPException(503,"تعذر الوصول إلى بيانات FreeRADIUS لإزالة العميل بأمان")
+        try:
+            credentials=json.loads(Fernet(key.encode()).decrypt(item.encrypted_credentials.encode()).decode())
+        except (InvalidToken,ValueError,json.JSONDecodeError):
+            raise HTTPException(503,"تعذر فك تشفير بيانات العميل؛ لم يتم حذف سجلات RADIUS")
+        try:
+            with radius_engine.begin() as conn:
+                if item.protocol in {"l2tp","sstp"}:
+                    conn.execute(text("DELETE FROM radcheck WHERE username=:username AND attribute='Cleartext-Password' AND value=:password"),
+                                 {"username":credentials.get("username",""),"password":credentials.get("password","")})
+                    conn.execute(text("DELETE FROM radreply WHERE username=:username AND attribute='Framed-IP-Address' AND value=:ip"),
+                                 {"username":credentials.get("username",""),"ip":item.tunnel_ip})
+                if item.client_type=="managed_nas":
+                    conn.execute(text("DELETE FROM nas WHERE nasname=:ip AND description=:description"),
+                                 {"ip":item.tunnel_ip,"description":"RMP VPN Client "+str(item.id)})
+        except Exception:
+            raise HTTPException(503,"تعذر حذف سجلات RADIUS؛ لم يتم حذف عميل VPN من النظام")
     db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.client_deleted",target=item.name,
         details=f"protocol={item.protocol};router_id={item.router_id};tunnel_ip={item.tunnel_ip}"))
-    db.delete(item);db.commit()
-    return {"deleted":True,"client_id":client_id}
+    db.delete(item)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(503,"تعذر حذف عميل VPN من قاعدة النظام؛ تحقق من سجلات RADIUS")
+    radius_ready=_vpn_radius_restart() if radius_required else True
+    return {"deleted":True,"client_id":client_id,"radius_ready":radius_ready,
+            "message":"تم حذف العميل وسجلات RADIUS المرتبطة به." if radius_ready else "تم حذف سجلات العميل من قاعدة RADIUS والنظام، لكن تعذر إعادة تشغيل FreeRADIUS لتحميل التغيير."}
 
 def _validate_vpn_endpoint(value:str):
     value=value.strip()

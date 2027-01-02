@@ -1044,11 +1044,16 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
             with radius_engine.connect() as conn:
                 rows=conn.execute(sql,bind_values).mappings().all()
             for row in rows:
-                for item in ppp_clients:
-                    # The VPN peer itself is recorded as Framed-IP-Address; downstream NAS sessions use NAS-IP-Address.
-                    matched=(str(row.get("framedipaddress") or "")==item.tunnel_ip) or (str(row.get("nasipaddress") or "")==item.tunnel_ip)
-                    if matched:
-                        active_sessions.setdefault(item.id,[]).append(row)
+                framed_ip=str(row.get("framedipaddress") or "")
+                nas_ip=str(row.get("nasipaddress") or "")
+                # Prefer an exact framed-IP match for PPP VPN peers. Only Managed NAS
+                # clients may additionally own sessions by their registered NAS tunnel IP.
+                matched=[item for item in ppp_clients if framed_ip and framed_ip==item.tunnel_ip]
+                if not matched and nas_ip:
+                    matched=[item for item in ppp_clients
+                             if item.client_type=="managed_nas" and nas_ip==item.tunnel_ip]
+                for item in matched:
+                    active_sessions.setdefault(item.id,[]).append(row)
         except Exception:
             active_sessions={}
     session_usernames=sorted({str(row.get("username") or "") for rows in active_sessions.values() for row in rows if row.get("username")})

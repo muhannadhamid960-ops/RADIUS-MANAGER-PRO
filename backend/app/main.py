@@ -1344,6 +1344,8 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
     item=db.get(VPNClient,client_id)
     if item is None:
         raise HTTPException(404,"عميل VPN غير موجود")
+    router_id=item.router_id
+    client_protocol=item.protocol
     radius_required=item.protocol in {"l2tp","sstp"} or item.client_type=="managed_nas"
     credentials={}
     if radius_required:
@@ -1388,9 +1390,32 @@ def delete_vpn_client(client_id:int,request:Request,db:Session=Depends(db_sessio
             except Exception:
                 pass
         raise HTTPException(503,"تعذر حذف عميل VPN من قاعدة النظام؛ تمت محاولة استعادة سجلات RADIUS")
+    router=db.get(MikrotikRouter,router_id)
+    if router is not None:
+        router.vpn_protocol=None
+        router.vpn_ip=None
+        router.wg_public_key=""
+        router.encrypted_wg_private_key=""
+        router.vpn_username=""
+        router.encrypted_vpn_password=""
+        router.remote_api_port=None
+        router.remote_winbox_port=None
+        router.connection_status="pending"
+        router.last_seen_at=None
+        db.commit()
     radius_ready=_vpn_radius_restart() if radius_required else True
+    server_config_ready=False
+    try:
+        if client_protocol=="wireguard":
+            wireguard_server_action({"action":"apply"},request,db)
+        elif client_protocol=="sstp":
+            accel_ppp_server_action({"action":"apply","protocol":"sstp"},request,db)
+        server_config_ready=True
+    except Exception:
+        server_config_ready=False
     return {"deleted":True,"client_id":client_id,"radius_ready":radius_ready,
-            "message":"تم حذف العميل وسجلات RADIUS المرتبطة به." if radius_ready else "تم حذف سجلات العميل من قاعدة RADIUS والنظام، لكن تعذر إعادة تشغيل FreeRADIUS لتحميل التغيير."}
+            "server_config_ready":server_config_ready,
+            "message":"تم حذف سجل العميل وتنظيف بيانات الراوتر. "+("تم تحديث إعداد الخادم." if server_config_ready else "تعذر تحديث إعداد الخادم؛ تحقق من حالة مدير VPN.")+(" تم تحديث FreeRADIUS." if radius_ready else " تعذر إعادة تحميل FreeRADIUS.")}
 
 def _validate_vpn_endpoint(value:str):
     value=value.strip()

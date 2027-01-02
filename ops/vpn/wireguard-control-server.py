@@ -16,6 +16,7 @@ def response(conn, payload):
 
 
 def handle(conn):
+    conn.settimeout(10)
     raw = bytearray()
     while len(raw) <= MAX_REQUEST:
         chunk = conn.recv(8192)
@@ -72,7 +73,13 @@ def main():
     while True:
         conn, _ = listener.accept()
         with conn:
-            handle(conn)
+            try:
+                handle(conn)
+            except TimeoutError:
+                try:
+                    response(conn, {"success": False, "error": "Request timed out"})
+                except OSError:
+                    pass
 
 
 if __name__ == "__main__":

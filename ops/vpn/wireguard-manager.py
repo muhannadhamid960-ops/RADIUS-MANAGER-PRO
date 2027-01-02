@@ -59,7 +59,7 @@ def validate_config(data):
             raise ValueError("Invalid WireGuard configuration line")
         key, value = (part.strip() for part in line.split("=", 1))
         allowed = allowed_interface if section == "interface" else allowed_peer
-        target = interface_keys if section == "interface" else set(peers[-1])
+        target = interface_keys if section == "interface" else peers[-1]
         if key not in allowed or key in target or not value:
             raise ValueError("Unsupported, duplicate, or empty WireGuard directive")
         target.add(key)

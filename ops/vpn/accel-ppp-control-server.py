@@ -11,6 +11,17 @@ MAX_REQUEST = 131072
 ACTIONS = {"status", "protocols", "validate", "apply", "start", "stop", "restart", "ipsec-status", "ipsec-apply", "ipsec-start", "ipsec-stop", "ipsec-restart", "radius-restart"}
 
 
+def strict_json_loads(raw):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
 def send(conn, data):
     conn.sendall((json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
 
@@ -30,15 +41,19 @@ def handle(conn):
         return
     try:
         request = json.loads(bytes(raw).split(b"\n", 1)[0].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         send(conn, {"success": False, "error": "Invalid request"})
         return
     if not isinstance(request, dict) or set(request) - {"action", "config", "ipsec_config", "ipsec_secrets"}:
         send(conn, {"success": False, "error": "Unsupported request fields"})
         return
     action = request.get("action")
-    if action not in ACTIONS:
+    if not isinstance(action, str) or action not in ACTIONS:
         send(conn, {"success": False, "error": "Unsupported action"})
+        return
+    expected_fields = {"apply": {"action", "config"}, "ipsec-apply": {"action", "ipsec_config", "ipsec_secrets"}}.get(action, {"action"})
+    if set(request) != expected_fields:
+        send(conn, {"success": False, "error": "Request fields do not match action"})
         return
     config = request.get("config")
     helper_input = None

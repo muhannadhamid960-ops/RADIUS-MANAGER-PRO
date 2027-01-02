@@ -26,6 +26,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives import serialization
 from .vpn_provisioning import VpnProvisioningService
+from .routeros_api import RouterOSAPI, RouterOSAPIError
 
 DATABASE_URL=os.getenv("DATABASE_URL","sqlite:///./radius_manager.db")
 engine=create_engine(DATABASE_URL,pool_pre_ping=True,connect_args={"check_same_thread":False} if DATABASE_URL.startswith("sqlite") else {})
@@ -921,6 +922,28 @@ async def probe_router(router_id:int,request:Request,db:Session=Depends(db_sessi
         raise HTTPException(502,f"خطأ من RouterOS REST: HTTP {exc.response.status_code}")
     except httpx.HTTPError:
         raise HTTPException(502,"تعذر الاتصال بالراوتر عبر HTTPS REST API")
+
+@app.get("/api/routers/{router_id}/live-stats")
+def router_live_stats(router_id:int,request:Request,db:Session=Depends(db_session)):
+    _vpn_operator(request)
+    router=db.get(MikrotikRouter,router_id)
+    if router is None:
+        raise HTTPException(404,"الراوتر غير موجود")
+    if not router.active or not router.vpn_ip:
+        raise HTTPException(409,"يجب أن يكون الراوتر مفعلاً ومربوطاً بنفق VPN قبل قراءة إحصاءاته")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key:
+        raise HTTPException(503,"مفتاح تشفير بيانات الأجهزة غير مهيأ")
+    try:
+        password=Fernet(key.encode()).decrypt(router.encrypted_password.encode()).decode()
+        snapshot=RouterOSAPI(router.vpn_ip,router.username,password,port=8728,timeout=5).live_snapshot()
+    except InvalidToken:
+        raise HTTPException(503,"تعذر فك تشفير بيانات دخول الراوتر؛ تحقق من مفتاح الخادم")
+    except (OSError,RouterOSAPIError,ValueError) as exc:
+        raise HTTPException(502,"تعذر قراءة RouterOS API عبر نفق VPN: "+str(exc)[:180])
+    return {"router_id":router.id,"router_name":router.name,"vpn_ip":router.vpn_ip,
+            "connected":True,"source":"routeros-api-over-vpn","snapshot":snapshot}
+
 
 @app.get("/api/routers/{router_id}/ppp-active")
 async def router_ppp_active(router_id:int,request:Request,db:Session=Depends(db_session)):

@@ -1028,6 +1028,8 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                         active_sessions.setdefault(item.id,[]).append(row)
         except Exception:
             active_sessions={}
+    session_usernames=sorted({str(row.get("username") or "") for rows in active_sessions.values() for row in rows if row.get("username")})
+    subscriber_by_username={item.username:item for item in db.query(Subscriber).filter(Subscriber.username.in_(session_usernames)).all()} if session_usernames else {}
     now=int(datetime.now(timezone.utc).timestamp())
     result=[]
     for item in clients:
@@ -1053,6 +1055,24 @@ def vpn_clients_live_status(request:Request,protocol:str|None=None,db:Session=De
                 activity=[row.get("acctupdatetime") or row.get("acctstarttime") for row in sessions]
                 activity=[x for x in activity if x is not None]
                 data["last_activity"]=max(activity).isoformat() if activity else None
+                details=[]
+                for row in sessions:
+                    username=str(row.get("username") or "")
+                    subscriber=subscriber_by_username.get(username)
+                    started=row.get("acctstarttime")
+                    details.append({
+                        "username":username,
+                        "full_name":subscriber.full_name if subscriber else None,
+                        "phone":subscriber.phone if subscriber else None,
+                        "framed_ip":str(row.get("framedipaddress") or ""),
+                        "started_at":started.isoformat() if started else None,
+                        "session_seconds":int(row.get("acctsessiontime") or 0),
+                        "rx_bytes":(int(row.get("acctinputgigawords") or 0)<<32)+int(row.get("acctinputoctets") or 0),
+                        "tx_bytes":(int(row.get("acctoutputgigawords") or 0)<<32)+int(row.get("acctoutputoctets") or 0),
+                    })
+                data["sessions"]=details
+            else:
+                data["sessions"]=[]
         result.append(data)
     return {"items":result,"wireguard_available":wg_available,
             "radius_available":radius_engine is not None,

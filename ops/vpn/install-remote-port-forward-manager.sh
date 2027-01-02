@@ -18,6 +18,7 @@ fi
 install -o root -g root -m 0750 "$ROOT_DIR/ops/vpn/remote-port-forward-manager.py" /usr/local/sbin/rmp-remote-port-forward
 install -d -o root -g root -m 0750 /usr/local/libexec
 install -o root -g root -m 0750 "$ROOT_DIR/ops/vpn/remote-port-forward-control-server.py" /usr/local/libexec/rmp-remote-port-forward-control-server.py
+install -d -o root -g root -m 0700 /var/lib/rmp-remote-port-forward
 
 cat > /etc/systemd/system/rmp-remote-port-forward.socket <<'UNIT'
 [Unit]

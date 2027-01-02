@@ -1711,6 +1711,31 @@ def preview_wireguard_server_config(request:Request,db:Session=Depends(db_sessio
             "service_state":"not_installed_or_unverified",
             "notice":"معاينة فقط؛ المفتاح الخاص محجوب ولا يتم تطبيق الإعداد على النظام."}
 
+@app.post("/api/vpn/server-settings/wireguard/regenerate-keys")
+def regenerate_wireguard_server_keys(request:Request,db:Session=Depends(db_session)):
+    claims=_vpn_operator(request)
+    item=db.query(VPNServerSetting).filter_by(protocol="wireguard").first()
+    if item is None or not item.encrypted_private_key:
+        raise HTTPException(409,"احفظ إعدادات خادم WireGuard أولاً")
+    key=os.getenv("RADIUS_FERNET_KEY","")
+    if not key:
+        raise HTTPException(503,"مفتاح التشفير RADIUS_FERNET_KEY غير مهيأ")
+    try:
+        pair=x25519.X25519PrivateKey.generate()
+        private_raw=pair.private_bytes(serialization.Encoding.Raw,serialization.PrivateFormat.Raw,serialization.NoEncryption())
+        public_raw=pair.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
+        encrypted=Fernet(key.encode()).encrypt(base64.b64encode(private_raw)).decode()
+    except Exception:
+        raise HTTPException(503,"تعذر إنشاء مفاتيح WireGuard الجديدة")
+    item.encrypted_private_key=encrypted
+    item.public_key=base64.b64encode(public_raw).decode()
+    db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.wireguard.keys_regenerated",
+        target="wg0",details="Server keypair regenerated; existing client configurations require updated server public key."))
+    db.commit()
+    db.refresh(item)
+    return {"success":True,"public_key":item.public_key,
+            "message":"تم توليد مفاتيح جديدة وتخزين المفتاح الخاص مشفراً. يجب تحديث المفتاح العام في جميع العملاء ثم تطبيق إعداد الخادم."}
+
 @app.get("/api/vpn/server-settings/{protocol}")
 def get_vpn_server_settings(protocol:str,request:Request,db:Session=Depends(db_session)):
     _vpn_operator(request)

@@ -1165,3 +1165,57 @@ def test_radius_usage_sampling_counts_sessions_across_midnight(monkeypatch):
         assert int(monthly or 0)==430
     finally:
         db.close()
+
+
+def test_reseller_wallet_funds_subscription_renewal_atomically(monkeypatch):
+    from app.security import _password_hash
+    from datetime import date, timedelta
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Agent Renewal Plan","download_mbps":30,"upload_mbps":10,
+        "validity_days":30,"price":12000
+    })
+    assert plan.status_code==201
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"agent-renew-user","full_name":"Agent Renewal User","phone":"000"
+    })
+    assert subscriber.status_code==201
+    start=date.today()
+    end=start+timedelta(days=3)
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":start.isoformat(),"end_date":end.isoformat()
+    })
+    assert subscription.status_code==201
+    parent=client.post("/api/resellers",headers=headers,json={
+        "name":"Renewal Parent Agent","commission_percent":5
+    })
+    child=client.post("/api/resellers",headers=headers,json={
+        "name":"Renewal Child Agent","parent_reseller_id":parent.json()["id"]
+    })
+    assert parent.status_code==201 and child.status_code==201
+    assert client.post(f"/api/resellers/{child.json()['id']}/wallet/credit",headers=headers,
+        json={"amount":50000,"note":"Renewal test funding"}).status_code==200
+    renewed=client.post(
+        f"/api/resellers/{child.json()['id']}/subscriptions/{subscription.json()['id']}/renew",
+        headers=headers,json={"reference":"CI-RENEW-001"}
+    )
+    assert renewed.status_code==201,renewed.text
+    data=renewed.json()
+    assert data["start_date"]==(end+timedelta(days=1)).isoformat()
+    assert data["end_date"]==(end+timedelta(days=30)).isoformat()
+    assert float(data["wallet_balance"])==38000
+    assert data["radius_synced"] is False
+    child_ledger=client.get(f"/api/resellers/{child.json()['id']}/ledger",headers=headers).json()
+    assert any(x["entry_type"]=="debit" and x["reference_type"]=="subscription_renewal" and float(x["amount"])==12000 for x in child_ledger)
+    parent_ledger=client.get(f"/api/resellers/{parent.json()['id']}/ledger",headers=headers).json()
+    assert any(x["entry_type"]=="commission" and x["reference_type"]=="subscription_renewal" and float(x["amount"])==600 for x in parent_ledger)
+    duplicate=client.post(
+        f"/api/resellers/{child.json()['id']}/subscriptions/{subscription.json()['id']}/renew",
+        headers=headers,json={"reference":"CI-RENEW-001"}
+    )
+    assert duplicate.status_code==409

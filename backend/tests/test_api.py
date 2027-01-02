@@ -1219,3 +1219,56 @@ def test_reseller_wallet_funds_subscription_renewal_atomically(monkeypatch):
         headers=headers,json={"reference":"CI-RENEW-001"}
     )
     assert duplicate.status_code==409
+
+
+def test_plan_speed_change_updates_radreply_and_sends_live_coa(monkeypatch):
+    from app.security import _password_hash
+    from datetime import date, timedelta
+    import app.main as api
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+    from cryptography.fernet import Fernet
+    monkeypatch.setenv("ADMIN_USERNAME","admin")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH",_password_hash.hash("Test-Admin-Password-123!"))
+    monkeypatch.setenv("JWT_SECRET","ci-secret-key-with-at-least-32-characters-long")
+    monkeypatch.setenv("RADIUS_FERNET_KEY",Fernet.generate_key().decode())
+    login=client.post("/api/login",json={"username":"admin","password":"Test-Admin-Password-123!"})
+    headers={"Authorization":"Bearer "+login.json()["access_token"]}
+    radius_test_engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
+    with radius_test_engine.begin() as conn:
+        conn.execute(text("CREATE TABLE radcheck (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+        conn.execute(text("CREATE TABLE radreply (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, attribute TEXT, op TEXT, value TEXT)"))
+    monkeypatch.setattr(api,"radius_engine",radius_test_engine)
+    coa_calls=[]
+    monkeypatch.setattr(api,"_send_radius_coa_username",lambda username,attrs: coa_calls.append((username,attrs)) or {"sent":1,"acknowledged":1,"errors":[]})
+    plan=client.post("/api/plans",headers=headers,json={
+        "name":"Live Speed Change Plan","download_mbps":10,"upload_mbps":2,
+        "validity_days":30,"price":15000
+    })
+    subscriber=client.post("/api/subscribers",headers=headers,json={
+        "username":"coa-speed-user","full_name":"CoA Speed User","phone":"000"
+    })
+    assert plan.status_code==201 and subscriber.status_code==201
+    today=date.today()
+    subscription=client.post("/api/subscriptions",headers=headers,json={
+        "subscriber_id":subscriber.json()["id"],"plan_id":plan.json()["id"],
+        "start_date":today.isoformat(),"end_date":(today+timedelta(days=29)).isoformat()
+    })
+    assert subscription.status_code==201
+    credential=client.post(f"/api/subscribers/{subscriber.json()['id']}/credentials",headers=headers,
+        json={"password":"Strong-RADIUS-Pass-123"})
+    assert credential.status_code==200
+    coa_calls.clear()
+    updated=client.put(f"/api/plans/{plan.json()['id']}",headers=headers,json={
+        "name":"Live Speed Change Plan","download_mbps":50,"upload_mbps":20,
+        "validity_days":30,"price":15000,"daily_quota_bytes":0,"monthly_quota_bytes":0,
+        "fup_download_mbps":0,"fup_upload_mbps":0,"mikrotik_address_list":"",
+        "framed_pool":"","idle_timeout":0,"session_timeout":0,
+        "mikrotik_recv_limit_bytes":0,"mikrotik_xmit_limit_bytes":0
+    })
+    assert updated.status_code==200,updated.text
+    assert coa_calls and coa_calls[-1][0]=="coa-speed-user"
+    assert coa_calls[-1][1]["Mikrotik-Rate-Limit"]=="20M/50M"
+    with radius_test_engine.connect() as conn:
+        rate=conn.execute(text("SELECT value FROM radreply WHERE username='coa-speed-user' AND attribute='Mikrotik-Rate-Limit'")).scalar_one()
+    assert rate=="20M/50M"

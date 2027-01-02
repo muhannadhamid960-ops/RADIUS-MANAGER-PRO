@@ -1399,44 +1399,82 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         raise HTTPException(422,"بروتوكول ACCEL-PPP غير صالح")
     config=None
     if action=="apply":
-        settings=db.query(VPNServerSetting).filter_by(protocol=protocol).first()
-        if settings is None:
-            raise HTTPException(409,"احفظ إعدادات خادم VPN أولاً")
+        # ACCEL-PPP is one daemon: build one aggregate config from every saved
+        # L2TP/SSTP profile instead of replacing the other protocol on each Apply.
+        settings_rows=db.query(VPNServerSetting).filter(
+            VPNServerSetting.protocol.in_(["l2tp","sstp"])
+        ).all()
+        settings_by_protocol={item.protocol:item for item in settings_rows}
+        if protocol not in settings_by_protocol:
+            raise HTTPException(409,"احفظ إعدادات خادم البروتوكول أولاً")
         radius_secret=os.getenv("RMP_ACCEL_RADIUS_SECRET","")
-        if len(radius_secret)<16 or any(ch in radius_secret for ch in ",\n\r"):
-            raise HTTPException(503,"اضبط RMP_ACCEL_RADIUS_SECRET بقيمة قوية لا تقل عن 16 حرفاً، وتأكد من تطابقها مع عميل FreeRADIUS المحلي.")
-        network=ipaddress.ip_network(settings.client_pool,strict=False)
-        interface=ipaddress.ip_interface(settings.server_interface)
-        first=int(network.network_address)+2
-        last=int(network.broadcast_address)-1
-        if last<=first:
-            raise HTTPException(422,"شبكة عناوين VPN صغيرة جداً لتوليد مجال العملاء")
-        pool_name="rmp_"+protocol
-        modules=["log_file",protocol,"auth_mschap_v2","radius","ippool"]
+        if len(radius_secret)<16 or not re.fullmatch(r"[A-Za-z0-9._!@#$%^&*()+-]{16,128}",radius_secret):
+            raise HTTPException(503,"اضبط RMP_ACCEL_RADIUS_SECRET بقيمة قوية من 16 إلى 128 محرفاً آمناً، وتأكد من تطابقها مع عميل FreeRADIUS المحلي.")
+        configured=[]
+        for name in ("l2tp","sstp"):
+            item=settings_by_protocol.get(name)
+            if item is None:
+                continue
+            try:
+                network=ipaddress.ip_network(item.client_pool,strict=False)
+                interface=ipaddress.ip_interface(item.server_interface)
+                if network.version!=4 or interface.version!=4 or interface.ip not in network:
+                    raise ValueError()
+                first=int(network.network_address)+2
+                last=int(network.broadcast_address)-1
+                if last<=first or interface.ip in {ipaddress.IPv4Address(first),ipaddress.IPv4Address(last)}:
+                    raise ValueError()
+            except ValueError:
+                raise HTTPException(422,"تحقق من شبكة العملاء وعنوان واجهة الخادم في إعدادات "+name.upper())
+            if not 576<=item.mtu<=9000:
+                raise HTTPException(422,"قيمة MTU غير صالحة في إعدادات "+name.upper())
+            dns=[x.strip() for x in item.dns_servers.split(",") if x.strip()]
+            if not dns or len(dns)>2:
+                raise HTTPException(422,"أدخل خادم DNS واحداً أو اثنين في إعدادات "+name.upper())
+            try:
+                dns=[str(ipaddress.ip_address(x)) for x in dns]
+            except ValueError:
+                raise HTTPException(422,"عنوان DNS غير صالح في إعدادات "+name.upper())
+            if name=="sstp":
+                if not item.domain or not item.certificate_path or not item.certificate_key_path:
+                    raise HTTPException(409,"أدخل النطاق ومساري شهادة SSTP والمفتاح الخاص أولاً")
+                if not os.path.isfile(item.certificate_path) or not os.path.isfile(item.certificate_key_path):
+                    raise HTTPException(409,"ملفا شهادة SSTP والمفتاح الخاص غير موجودين فعلياً على خادم Ubuntu")
+            configured.append({
+                "protocol":name,"settings":item,"network":network,"interface":interface,
+                "first":ipaddress.IPv4Address(first),"last":ipaddress.IPv4Address(last),"dns":dns
+            })
+        gateway=str(configured[0]["interface"].ip)
+        dns_servers=configured[0]["dns"]
+        if any(str(row["interface"].ip)!=gateway for row in configured):
+            raise HTTPException(422,"لأن L2TP وSSTP يعملان على خدمة واحدة، يجب أن يستخدم البروتوكولان عنوان بوابة VPN نفسه.")
+        if any(row["dns"]!=dns_servers for row in configured):
+            raise HTTPException(422,"وحّد عناوين DNS بين L2TP وSSTP قبل تطبيق الإعداد الموحّد.")
+        modules=["log_file"]+[row["protocol"] for row in configured]+["auth_mschap_v2","radius","ippool"]
+        mtu=min(row["settings"].mtu for row in configured)
         lines=["[modules]",*modules,"","[core]","log-error=/var/log/accel-ppp/core.log","thread-count=4",
-               "","[ppp]","verbose=1","min-mtu=1280","mtu="+str(min(settings.mtu,1452)),
-               "mru="+str(min(settings.mtu,1452)),"ipv4=require","ipv6=deny",
-               "lcp-echo-interval=20","lcp-echo-timeout=120",
-               "","["+protocol+"]","verbose=1","bind=0.0.0.0","port="+str(settings.listen_port),
-               "ip-pool="+pool_name,
-               "","[radius]","nas-identifier=radius-manager-pro","nas-ip-address=127.0.0.1",
-               "server=127.0.0.1,"+radius_secret+",auth-port=1812,acct-port=1813,req-limit=50",
-               "acct-interim-interval=300",
-               "","[ip-pool]","gw-ip-address="+str(interface.ip),
-               str(ipaddress.IPv4Address(first))+"-"+str(ipaddress.IPv4Address(last))+","+pool_name,
-               "","[dns]"]
-        dns=[x.strip() for x in settings.dns_servers.split(",") if x.strip()]
-        for i,value in enumerate(dns[:2],1):
+               "","[ppp]","verbose=1","min-mtu=1280","mtu="+str(min(mtu,1452)),
+               "mru="+str(min(mtu,1452)),"ipv4=require","ipv6=deny",
+               "lcp-echo-interval=20","lcp-echo-timeout=120"]
+        for row in configured:
+            name=row["protocol"]
+            item=row["settings"]
+            lines.extend(["","["+name+"]","verbose=1","bind=0.0.0.0",
+                          "port="+str(item.listen_port),"ip-pool=rmp_"+name])
+            if name=="sstp":
+                lines.extend(["ssl-protocol=tls1.2,tls1.3","accept=ssl",
+                              "ssl-pemfile="+item.certificate_path,
+                              "ssl-keyfile="+item.certificate_key_path,
+                              "host-name="+item.domain])
+        lines.extend(["","[radius]","nas-identifier=radius-manager-pro",
+                      "nas-ip-address=127.0.0.1",
+                      "server=127.0.0.1,"+radius_secret+",auth-port=1812,acct-port=1813,req-limit=50",
+                      "acct-interim-interval=300","","[ip-pool]","gw-ip-address="+gateway])
+        for row in configured:
+            lines.append(str(row["first"])+"-"+str(row["last"])+",rmp_"+row["protocol"])
+        lines.extend(["","[dns]"])
+        for i,value in enumerate(dns_servers,1):
             lines.append("dns"+str(i)+"="+value)
-        if protocol=="sstp":
-            if not settings.domain or not settings.certificate_path or not settings.certificate_key_path:
-                raise HTTPException(409,"أدخل النطاق ومساري شهادة SSTP والمفتاح الخاص أولاً")
-            if not os.path.isfile(settings.certificate_path) or not os.path.isfile(settings.certificate_key_path):
-                raise HTTPException(409,"ملفا شهادة SSTP والمفتاح الخاص غير موجودين فعلياً على خادم Ubuntu")
-            lines.extend(["ssl-protocol=tls1.2,tls1.3","accept=ssl",
-                          "ssl-pemfile="+settings.certificate_path,
-                          "ssl-keyfile="+settings.certificate_key_path,
-                          "host-name="+settings.domain])
         config="\n".join(lines)+"\n"
     if protocol=="l2tp" and action in {"start","restart"}:
         try:
@@ -1475,9 +1513,10 @@ def accel_ppp_server_action(payload:dict,request:Request,db:Session=Depends(db_s
         state=output if output in {"active","inactive","failed","activating","deactivating"} else "unknown"
         return {"action":action,"service_state":state,"protocol":protocol}
     db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.accel_ppp."+action,
-        target=protocol,details="ACCEL-PPP service action requested"))
+        target=protocol,details="ACCEL-PPP aggregate service action requested"))
     db.commit()
     return {"action":action,"success":True,"protocol":protocol,
+            "configured_protocols":[row["protocol"] for row in configured] if action=="apply" else None,
             "message":output or "تم تنفيذ الإجراء. تحقق من حالة الخدمة والاتصال الفعلي."}
 
 @app.post("/api/vpn/server-actions/ipsec")

@@ -132,5 +132,10 @@ done
 
 freeradius -XC
 systemctl enable freeradius
-systemctl restart freeradius
+if ! systemctl restart freeradius; then
+  echo "تعذر إعادة تشغيل FreeRADIUS بعد التحقق من الإعدادات؛ تفاصيل systemd:" >&2
+  systemctl --no-pager --full status freeradius.service >&2 || true
+  journalctl -u freeradius.service -n 80 --no-pager >&2 || true
+  exit 1
+fi
 echo "FreeRADIUS SQL configuration validated and service restarted."

@@ -48,6 +48,35 @@ if ! mysql "$RADIUS_DB_NAME" -Nse "SHOW TABLES LIKE 'radcheck'" | grep -q radche
   mysql "$RADIUS_DB_NAME" < "$SCHEMA"
 fi
 
+# Register a dedicated local ACCEL-PPP RADIUS client using a random secret.
+# Reuse an existing loopback client only when its secret is strong and shell-safe.
+if [[ -z "${RMP_ACCEL_RADIUS_SECRET:-}" ]]; then
+  EXISTING_RADIUS_SECRET="$(mysql "$RADIUS_DB_NAME" -Nse "SELECT secret FROM nas WHERE nasname='127.0.0.1' ORDER BY id LIMIT 1" 2>/dev/null || true)"
+  if [[ -n "$EXISTING_RADIUS_SECRET" ]]; then
+    if [[ ! "$EXISTING_RADIUS_SECRET" =~ ^[A-Za-z0-9._-]{16,128}$ || "$EXISTING_RADIUS_SECRET" == "testing123" ]]; then
+      echo "يوجد عميل RADIUS على 127.0.0.1 بسر غير آمن أو غير مدعوم؛ عالج تعارض العميل قبل إعداد ACCEL-PPP." >&2
+      exit 1
+    fi
+    RMP_ACCEL_RADIUS_SECRET="$EXISTING_RADIUS_SECRET"
+  else
+    RMP_ACCEL_RADIUS_SECRET="$(openssl rand -hex 32)"
+    mysql "$RADIUS_DB_NAME" -e "INSERT INTO nas (nasname,shortname,type,secret,description) VALUES ('127.0.0.1','rmp-accel-ppp','other','$RMP_ACCEL_RADIUS_SECRET','RADIUS Manager Pro ACCEL-PPP')"
+  fi
+  printf 'RMP_ACCEL_RADIUS_SECRET=%s\\n' "$RMP_ACCEL_RADIUS_SECRET" >> "$ENV_FILE"
+elif [[ ! "$RMP_ACCEL_RADIUS_SECRET" =~ ^[A-Za-z0-9._-]{16,128}$ || "$RMP_ACCEL_RADIUS_SECRET" == "testing123" ]]; then
+  echo "RMP_ACCEL_RADIUS_SECRET يجب أن يكون سراً قوياً من 16 إلى 128 محرفاً آمن الترميز." >&2
+  exit 1
+else
+  EXISTING_RADIUS_SECRET="$(mysql "$RADIUS_DB_NAME" -Nse "SELECT secret FROM nas WHERE nasname='127.0.0.1' ORDER BY id LIMIT 1" 2>/dev/null || true)"
+  if [[ -z "$EXISTING_RADIUS_SECRET" ]]; then
+    mysql "$RADIUS_DB_NAME" -e "INSERT INTO nas (nasname,shortname,type,secret,description) VALUES ('127.0.0.1','rmp-accel-ppp','other','$RMP_ACCEL_RADIUS_SECRET','RADIUS Manager Pro ACCEL-PPP')"
+  elif [[ "$EXISTING_RADIUS_SECRET" != "$RMP_ACCEL_RADIUS_SECRET" ]]; then
+    echo "سر عميل RADIUS المحلي الموجود لا يطابق RMP_ACCEL_RADIUS_SECRET؛ لم يتم استبدال سر جهاز قائم." >&2
+    exit 1
+  fi
+fi
+chmod 600 "$ENV_FILE"
+
 MODULE="/etc/freeradius/3.0/mods-available/sql"
 if [[ ! -f "$MODULE" ]]; then echo "ملف وحدة SQL غير موجود: $MODULE" >&2; exit 1; fi
 cp -an "$MODULE" "$MODULE.rmp-original" || true

@@ -36,32 +36,32 @@ def send_request(module, payload):
 class ControlSocketValidationTests(unittest.TestCase):
     def test_wireguard_rejects_duplicate_json_keys(self):
         with patch.object(wireguard.subprocess, "run") as run:
-            result = send_request(wireguard, b'{"action":"status","action":"stop"}\\n')
+            result = send_request(wireguard, b'{"action":"status","action":"stop"}\n')
         self.assertFalse(result["success"])
         run.assert_not_called()
 
     def test_wireguard_rejects_fields_not_allowed_for_action(self):
         with patch.object(wireguard.subprocess, "run") as run:
-            result = send_request(wireguard, b'{"action":"status","config":"unexpected"}\\n')
+            result = send_request(wireguard, b'{"action":"status","config":"unexpected"}\n')
         self.assertFalse(result["success"])
         run.assert_not_called()
 
     def test_accel_rejects_extra_fields_on_ipsec_apply(self):
         request = {"action": "ipsec-apply", "ipsec_config": "x", "ipsec_secrets": "y", "config": "ignored"}
         with patch.object(accel.subprocess, "run") as run:
-            result = send_request(accel, (json.dumps(request) + "\\n").encode())
+            result = send_request(accel, (json.dumps(request) + "\n").encode())
         self.assertFalse(result["success"])
         run.assert_not_called()
 
     def test_accel_rejects_non_string_action_without_crashing(self):
         with patch.object(accel.subprocess, "run") as run:
-            result = send_request(accel, b'{"action":[]}\\n')
+            result = send_request(accel, b'{"action":[]}\n')
         self.assertFalse(result["success"])
         run.assert_not_called()
 
     def test_accel_rejects_duplicate_json_keys(self):
         with patch.object(accel.subprocess, "run") as run:
-            result = send_request(accel, b'{"action":"status","action":"stop"}\\n')
+            result = send_request(accel, b'{"action":"status","action":"stop"}\n')
         self.assertFalse(result["success"])
         run.assert_not_called()
 

@@ -564,6 +564,28 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     })
     assert router.status_code == 201
 
+    wg_settings=client.put("/api/vpn/server-settings/wireguard",headers=headers,json={
+        "protocol":"wireguard","endpoint":"vpn.example.test","listen_port":51820,
+        "server_interface":"10.200.0.1/24","client_pool":"10.200.0.0/24",
+        "dns_servers":"1.1.1.1","mtu":1420
+    })
+    assert wg_settings.status_code==200
+    wg_payload={
+        "router_id":router.json()["id"],"name":"Branch WireGuard","protocol":"wireguard",
+        "client_type":"monitor_only","tunnel_ip":"10.200.0.10","endpoint":"vpn.example.test",
+        "endpoint_port":51820,"server_public_key":wg_settings.json()["public_key"]
+    }
+    wg_created=client.post("/api/vpn/clients",headers=headers,json=wg_payload)
+    assert wg_created.status_code==201
+    old_wg_server_key=wg_settings.json()["public_key"]
+    wg_rotated=client.post("/api/vpn/server-settings/wireguard/regenerate-keys",headers=headers)
+    assert wg_rotated.status_code==200
+    assert wg_rotated.json()["public_key"]!=old_wg_server_key
+    wg_script=client.get(f"/api/vpn/clients/{wg_created.json()['id']}/routeros-script",headers=headers)
+    assert wg_script.status_code==200
+    assert wg_rotated.json()["public_key"] in wg_script.json()["routeros_script"]
+    assert old_wg_server_key not in wg_script.json()["routeros_script"]
+
     l2tp_settings=client.put("/api/vpn/server-settings/l2tp",headers=headers,json={
         "protocol":"l2tp","endpoint":"vpn.example.test","listen_port":1701,
         "server_interface":"10.201.0.1/24","client_pool":"10.201.0.0/24",

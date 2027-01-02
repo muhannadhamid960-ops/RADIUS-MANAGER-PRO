@@ -1747,8 +1747,12 @@ def regenerate_wireguard_server_keys(request:Request,db:Session=Depends(db_sessi
         raise HTTPException(503,"تعذر إنشاء مفاتيح WireGuard الجديدة")
     item.encrypted_private_key=encrypted
     item.public_key=base64.b64encode(public_raw).decode()
+    # Keep every registered client's generated RouterOS script aligned with the
+    # new server key. Existing running peers still need the updated script applied.
+    updated_clients=db.query(VPNClient).filter_by(protocol="wireguard").update(
+        {VPNClient.server_public_key:item.public_key},synchronize_session=False)
     db.add(AuditEvent(actor=claims.get("sub","admin"),action="vpn.wireguard.keys_regenerated",
-        target="wg0",details="Server keypair regenerated; existing client configurations require updated server public key."))
+        target="wg0",details=f"Server keypair regenerated; {updated_clients} registered client profiles updated. Existing routers must reapply their generated scripts."))
     db.commit()
     db.refresh(item)
     return {"success":True,"public_key":item.public_key,

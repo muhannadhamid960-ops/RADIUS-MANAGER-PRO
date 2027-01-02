@@ -64,6 +64,20 @@ def test_login_required_and_subscription_billing_flow(monkeypatch):
     stored_router = api.SessionLocal().query(api.MikrotikRouter).filter_by(id=router.json()["id"]).first()
     assert stored_router.encrypted_password != "Router-Secret-123!"
 
+    vpn = client.post("/api/vpn/profiles", headers=headers, json={
+        "router_id": router.json()["id"], "name": "CI WireGuard",
+        "protocol": "wireguard", "endpoint": "vpn.example.test",
+        "endpoint_port": 51820, "interface_address": "10.200.0.2/24",
+        "allowed_addresses": "10.200.0.0/24", "server_public_key": "server-public-key-test"
+    })
+    assert vpn.status_code == 201
+    assert client.get("/api/vpn/profiles", headers=headers).json()[0]["protocol"] == "wireguard"
+    generated = client.get(f"/api/vpn/profiles/{vpn.json()['id']}/routeros-script", headers=headers)
+    assert generated.status_code == 200
+    assert "/interface wireguard peers add" in generated.json()["script"]
+    assert "server-public-key-test" in generated.json()["script"]
+    assert client.delete(f"/api/vpn/profiles/{vpn.json()['id']}", headers=headers).status_code == 200
+
     nas = client.post("/api/nas", headers=headers, json={
         "ip_address": "192.0.2.10", "shortname": "edge01",
         "secret": "test-shared-secret-123"

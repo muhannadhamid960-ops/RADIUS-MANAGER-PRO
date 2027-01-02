@@ -63,8 +63,13 @@ if [[ "$(git -C "$APP_DIR" rev-list --count origin/main..HEAD)" -gt 0 ]]; then
   exit 1
 fi
 
-git -C "$APP_DIR" checkout -B main origin/main
-git -C "$APP_DIR" reset --hard origin/main
+CURRENT_BRANCH="$(git -C "$APP_DIR" branch --show-current)"
+if [[ "$CURRENT_BRANCH" != "main" ]]; then
+  echo "Expected the production checkout to be on main; found '$CURRENT_BRANCH'. Refusing to switch or overwrite branches." >&2
+  exit 1
+fi
+# Advance only when Git can perform a clean fast-forward; never rewrite the working tree or branch history.
+git -C "$APP_DIR" merge --ff-only origin/main
 
 # Install/update the restricted WireGuard manager as part of every application update.
 # This installs tools and the local control socket only; it does not configure or start wg0.

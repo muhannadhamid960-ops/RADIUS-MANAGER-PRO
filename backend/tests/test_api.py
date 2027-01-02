@@ -611,6 +611,12 @@ def test_samm_style_vpn_client_registry_and_encrypted_secrets(monkeypatch):
     monitor = client.post("/api/vpn/clients", headers=headers, json=monitor_payload)
     assert monitor.status_code == 201
     assert monitor.json()["client_type"] == "monitor_only"
+    deleted=client.delete(f"/api/vpn/clients/{created.json()['id']}",headers=headers)
+    assert deleted.status_code==200
+    with radius_test_engine.connect() as conn:
+        assert conn.execute(api.text("SELECT COUNT(*) FROM radcheck WHERE username='branch-l2tp'")).scalar()==0
+        assert conn.execute(api.text("SELECT COUNT(*) FROM radreply WHERE username='branch-l2tp'")).scalar()==0
+        assert conn.execute(api.text("SELECT COUNT(*) FROM nas WHERE nasname='10.201.0.10'")).scalar()==0
 
 
 
